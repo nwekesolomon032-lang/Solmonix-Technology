@@ -28,7 +28,144 @@ const ALLOWED_MIME_EXTENSIONS: Record<string, string> = {
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
 };
 
-const MAX_UPLOAD_BYTES = 4 * 1024 * 1024; // 4 MB
+const MAX_UPLOAD_BYTES = 8 * 1024 * 1024; // 8 MB
+
+const DATA_DIR = path.resolve(process.cwd(), '.data');
+const PASSCODE_FILE = path.resolve(DATA_DIR, 'admin-passcode.json');
+const SESSION_SECRET =
+  process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+
+interface PasscodeRecord {
+  salt: string;
+  hash: string;
+  tokenVersion: number;
+  updatedAt?: string;
+}
+
+const DEFAULT_PASSCODE_RECORD: PasscodeRecord = {
+  salt: '15fccb1da374d5d768123f2606253a59',
+  hash: '56794f80c28f6cc6df5f84044fe7b805e01a5af1b0ee131a661ca301d99819e4f531ec330d80e1252b294b84740ed8e83766ebc6ade43ed95f8780a7fbbd1f1d',
+  tokenVersion: 1,
+};
+
+function readPasscodeRecord(): PasscodeRecord {
+  try {
+    if (fs.existsSync(PASSCODE_FILE)) {
+      const raw = JSON.parse(fs.readFileSync(PASSCODE_FILE, 'utf8'));
+      if (
+        raw &&
+        typeof raw.salt === 'string' &&
+        typeof raw.hash === 'string' &&
+        raw.salt.length >= 16 &&
+        raw.hash.length === 128
+      ) {
+        return {
+          salt: raw.salt,
+          hash: raw.hash,
+          tokenVersion: typeof raw.tokenVersion === 'number' ? raw.tokenVersion : 1,
+          updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : undefined,
+        };
+      }
+    }
+  } catch (err) {
+    console.warn('Could not read admin passcode file:', err);
+  }
+  return DEFAULT_PASSCODE_RECORD;
+}
+
+function writePasscodeRecord(record: PasscodeRecord): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+  }
+  const resolved = path.resolve(PASSCODE_FILE);
+  if (!resolved.startsWith(DATA_DIR + path.sep)) {
+    throw new Error('Invalid passcode storage path.');
+  }
+  fs.writeFileSync(resolved, JSON.stringify(record, null, 2), { mode: 0o600 });
+}
+
+function verifyAdminPassword(candidate: string): boolean {
+  const envPasscode = process.env.ADMIN_PASSCODE;
+  if (typeof envPasscode === 'string' && envPasscode.length > 0) {
+    const a = crypto.createHash('sha256').update(candidate).digest();
+    const b = crypto.createHash('sha256').update(envPasscode).digest();
+    return crypto.timingSafeEqual(a, b);
+  }
+  const record = readPasscodeRecord();
+  const derived = crypto.scryptSync(candidate, record.salt, 64);
+  const expected = Buffer.from(record.hash, 'hex');
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+function issueAdminToken(tokenVersion: number): { token: string; expiresAt: number } {
+  const expiresAt = Date.now() + 8 * 60 * 60 * 1000;
+  const payload = Buffer.from(
+    JSON.stringify({
+      role: 'admin',
+      ver: tokenVersion,
+      exp: expiresAt,
+      nonce: crypto.randomBytes(8).toString('hex'),
+    })
+  ).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(payload)
+    .digest('base64url');
+  return { token: `${payload}.${sig}`, expiresAt };
+}
+
+function verifyAdminBearerToken(req: Request): boolean {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) return false;
+  const token = header.slice('Bearer '.length).trim();
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [payloadB64, sigB64] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(payloadB64)
+    .digest('base64url');
+  const sigBuf = Buffer.from(sigB64);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return false;
+  }
+  try {
+    const decoded = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+    const currentRecord = readPasscodeRecord();
+    return (
+      decoded?.role === 'admin' &&
+      typeof decoded?.exp === 'number' &&
+      decoded.exp > Date.now() &&
+      decoded?.ver === currentRecord.tokenVersion
+    );
+  } catch {
+    return false;
+  }
+}
+
+const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function checkLoginRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const entry = loginAttempts.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    loginAttempts.set(ip, { count: 0, resetAt: now + 15 * 60 * 1000 });
+    return true;
+  }
+  return entry.count < 15;
+}
+
+function recordFailedLogin(ip: string): void {
+  const now = Date.now();
+  const entry = loginAttempts.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    loginAttempts.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
+  } else {
+    entry.count += 1;
+  }
+}
 
 const SOLMONIX_SYSTEM_INSTRUCTION = `You are the SOLMONIX TECHNOLOGY Project Assistant, representing an independent Digital Solutions Specialist, Creative Designer, and Technology Professional with 4 years of professional experience.
 
@@ -61,7 +198,7 @@ async function startServer() {
   const app = express();
   app.disable('x-powered-by');
 
-  app.use(express.json({ limit: '7mb' }));
+  app.use(express.json({ limit: '12mb' }));
 
   // Serve uploaded files safely with nosniff header
   app.use(
@@ -80,6 +217,85 @@ async function startServer() {
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true });
+  });
+
+  // CMS Password Authentication Routes (scrypt + timingSafeEqual + HMAC Bearer token)
+  app.post('/api/admin/login', (req: Request, res: Response) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkLoginRateLimit(clientIp)) {
+      return res.status(429).json({
+        error: 'Too many login attempts. Please wait 15 minutes and try again.',
+      });
+    }
+
+    const { password } = req.body ?? {};
+    if (typeof password !== 'string' || password.length === 0 || password.length > 128) {
+      return res.status(400).json({ error: 'Please enter a valid password.' });
+    }
+
+    if (!verifyAdminPassword(password)) {
+      recordFailedLogin(clientIp);
+      return res.status(401).json({ error: 'Incorrect CMS password.' });
+    }
+
+    loginAttempts.delete(clientIp);
+    const record = readPasscodeRecord();
+    const { token, expiresAt } = issueAdminToken(record.tokenVersion);
+    const envManaged = Boolean(process.env.ADMIN_PASSCODE);
+    return res.json({ token, expiresAt, envManaged });
+  });
+
+  app.get('/api/admin/session', (req: Request, res: Response) => {
+    if (!verifyAdminBearerToken(req)) {
+      return res.status(401).json({ authenticated: false });
+    }
+    return res.json({
+      authenticated: true,
+      envManaged: Boolean(process.env.ADMIN_PASSCODE),
+    });
+  });
+
+  app.post('/api/admin/change-password', (req: Request, res: Response) => {
+    if (!verifyAdminBearerToken(req)) {
+      return res.status(401).json({ error: 'CMS session expired. Please unlock again.' });
+    }
+
+    if (typeof process.env.ADMIN_PASSCODE === 'string' && process.env.ADMIN_PASSCODE.length > 0) {
+      return res.status(400).json({
+        error: 'CMS password is currently managed by the ADMIN_PASSCODE environment secret.',
+      });
+    }
+
+    const { currentPassword, newPassword } = req.body ?? {};
+    if (
+      typeof currentPassword !== 'string' ||
+      typeof newPassword !== 'string' ||
+      currentPassword.length === 0 ||
+      newPassword.length < 6 ||
+      newPassword.length > 128
+    ) {
+      return res.status(400).json({
+        error: 'New password must be between 6 and 128 characters.',
+      });
+    }
+
+    if (!verifyAdminPassword(currentPassword)) {
+      return res.status(401).json({ error: 'Current password is incorrect.' });
+    }
+
+    const currentRecord = readPasscodeRecord();
+    const newSalt = crypto.randomBytes(16).toString('hex');
+    const newHash = crypto.scryptSync(newPassword, newSalt, 64).toString('hex');
+    const nextRecord: PasscodeRecord = {
+      salt: newSalt,
+      hash: newHash,
+      tokenVersion: currentRecord.tokenVersion + 1,
+      updatedAt: new Date().toISOString(),
+    };
+    writePasscodeRecord(nextRecord);
+
+    const { token, expiresAt } = issueAdminToken(nextRecord.tokenVersion);
+    return res.json({ ok: true, token, expiresAt });
   });
 
   // Safe file upload endpoint for inquiry attachments and admin media library
@@ -109,7 +325,7 @@ async function startServer() {
 
       if (buffer.length === 0 || buffer.length > MAX_UPLOAD_BYTES) {
         return res.status(400).json({
-          error: 'File must be between 1 byte and 4 MB.',
+          error: 'File must be between 1 byte and 8 MB.',
         });
       }
 

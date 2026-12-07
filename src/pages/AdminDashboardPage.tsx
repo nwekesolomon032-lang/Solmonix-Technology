@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   getRedirectResult,
   signInWithPopup,
@@ -7,6 +7,7 @@ import {
 } from 'firebase/auth';
 import {
   CheckCircle2,
+  Cloud,
   Copy,
   Database,
   ExternalLink,
@@ -14,19 +15,19 @@ import {
   EyeOff,
   FileText,
   FolderKanban,
-  Globe,
   Image as ImageIcon,
   Inbox,
-  LayoutDashboard,
-  LogOut,
+  KeyRound,
+  Lock,
   Mail,
   MessageSquare,
   Plus,
+  RefreshCw,
   Save,
-  ShieldAlert,
   ShieldCheck,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { auth, googleAuthProvider } from '../lib/firebase';
 import {
@@ -41,7 +42,6 @@ import {
   adminDeleteMedia,
   adminDeleteProject,
   adminDeleteTestimonial,
-  adminFetchActivities,
   adminFetchAllProjects,
   adminFetchInquiries,
   adminFetchMedia,
@@ -51,10 +51,11 @@ import {
   adminSaveTestimonial,
   adminSeedInitialDatabase,
   adminUpdateInquiry,
+  changeCmsPassword,
+  loginCmsWithPassword,
   uploadFileToServer,
 } from '../services/firestoreService';
 import {
-  AdminActivity,
   ClientInquiry,
   InquiryStatus,
   MediaCategory,
@@ -66,7 +67,14 @@ import {
 } from '../types/solmonix';
 import { SafeImage } from '../components/SafeImage';
 
-type AdminTab = 'overview' | 'projects' | 'inquiries' | 'media' | 'content';
+type AdminTab =
+  | 'inquiries'
+  | 'portfolio'
+  | 'add-project'
+  | 'media'
+  | 'content'
+  | 'password';
+
 type ContentSubTab = 'home' | 'about' | 'services' | 'testimonials' | 'contact';
 
 const INQUIRY_STATUSES: InquiryStatus[] = [
@@ -99,13 +107,13 @@ const EMPTY_PROJECT_FORM: Omit<ProjectItem, 'id' | 'createdAt' | 'updatedAt'> & 
   liveUrl: '',
   clientIndustry: '',
   isDemo: false,
-  featured: false,
+  featured: true,
   published: true,
   overview: '',
   challenge: '',
   solution: '',
   outcome: '',
-  tools: ['React', 'TypeScript'],
+  tools: ['React', 'TypeScript', 'Tailwind CSS'],
   displayOrder: 1,
 };
 
@@ -114,19 +122,36 @@ export const AdminDashboardPage: React.FC = () => {
     authUser,
     authReady,
     isAdmin,
+    cmsToken,
+    cmsEnvManaged,
+    setCmsSession,
+    lockCms,
     navigate,
     siteSettings,
+    setSiteSettings,
+    projects: publicProjects,
+    setProjects: setPublicProjects,
+    testimonials: publicTestimonials,
+    setTestimonials: setPublicTestimonials,
     refreshPublicData,
   } = useApp();
 
-  const [activeTab, setActiveTab] = useState<AdminTab>('overview');
+  // CMS Password Gate State
+  const [loginPassword, setLoginPassword] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
+  const [unlocking, setUnlocking] = useState(false);
+  const [loginError, setLoginError] = useState('');
+
+  // Navigation Tabs
+  const [activeTab, setActiveTab] = useState<AdminTab>('portfolio');
   const [contentSubTab, setContentSubTab] = useState<ContentSubTab>('home');
 
-  const [projectsList, setProjectsList] = useState<ProjectItem[]>([]);
+  // Workspace Data State
+  const [projectsList, setProjectsList] = useState<ProjectItem[]>(publicProjects);
   const [inquiriesList, setInquiriesList] = useState<ClientInquiry[]>([]);
   const [mediaList, setMediaList] = useState<MediaItem[]>([]);
-  const [testimonialsList, setTestimonialsList] = useState<TestimonialItem[]>([]);
-  const [activitiesList, setActivitiesList] = useState<AdminActivity[]>([]);
+  const [testimonialsList, setTestimonialsList] =
+    useState<TestimonialItem[]>(publicTestimonials);
   const [settingsDraft, setSettingsDraft] = useState<WebsiteSettings>(
     DEFAULT_SITE_SETTINGS
   );
@@ -137,18 +162,18 @@ export const AdminDashboardPage: React.FC = () => {
     text: string;
   } | null>(null);
   const [authError, setAuthError] = useState('');
-  const [signingIn, setSigningIn] = useState(false);
+  const [signingInGoogle, setSigningInGoogle] = useState(false);
   const [seeding, setSeeding] = useState(false);
 
-  const isInIframe =
-    typeof window !== 'undefined' && window.self !== window.top;
-
-  // Project Editor State
-  const [editingProject, setEditingProject] = useState<
-    (Omit<ProjectItem, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }) | null
-  >(null);
-  const [toolsInput, setToolsInput] = useState('');
+  // Add / Edit Project Form State
+  const [projectForm, setProjectForm] = useState<
+    Omit<ProjectItem, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+  >({ ...EMPTY_PROJECT_FORM });
+  const [toolsInput, setToolsInput] = useState('React, TypeScript, Tailwind CSS');
   const [screenshotsInput, setScreenshotsInput] = useState('');
+  const [uploadingProjectImage, setUploadingProjectImage] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
+  const [showManualImageUrl, setShowManualImageUrl] = useState(false);
   const [savingProject, setSavingProject] = useState(false);
 
   // Inquiry Viewer State
@@ -171,54 +196,20 @@ export const AdminDashboardPage: React.FC = () => {
     (Omit<TestimonialItem, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }) | null
   >(null);
 
+  // Website Settings State
   const [savingSettings, setSavingSettings] = useState(false);
 
+  // Change Password Form State
+  const [currentPwd, setCurrentPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [confirmPwd, setConfirmPwd] = useState('');
+  const [showCurrentPwd, setShowCurrentPwd] = useState(false);
+  const [showNewPwd, setShowNewPwd] = useState(false);
+  const [changingPwd, setChangingPwd] = useState(false);
+
+  const isInIframe =
+    typeof window !== 'undefined' && window.self !== window.top;
   const actorEmail = authUser?.email || 'solmonix.tech@gmail.com';
-
-  const loadAdminWorkspace = useCallback(async () => {
-    if (!isAdmin) return;
-    setLoadingAdminData(true);
-    try {
-      const [projs, inqs, meds, tests, acts] = await Promise.all([
-        adminFetchAllProjects(),
-        adminFetchInquiries(),
-        adminFetchMedia(),
-        adminFetchTestimonials(),
-        adminFetchActivities(),
-      ]);
-      setProjectsList(projs);
-      setInquiriesList(inqs);
-      setMediaList(meds);
-      setTestimonialsList(tests);
-      setActivitiesList(acts);
-    } catch (err) {
-      setBannerMessage({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to load admin records.',
-      });
-    } finally {
-      setLoadingAdminData(false);
-    }
-  }, [isAdmin]);
-
-  useEffect(() => {
-    setSettingsDraft(siteSettings);
-  }, [siteSettings]);
-
-  useEffect(() => {
-    if (authReady && isAdmin) {
-      loadAdminWorkspace();
-    }
-  }, [authReady, isAdmin, loadAdminWorkspace]);
-
-  useEffect(() => {
-    getRedirectResult(auth).catch((err) => {
-      const code = (err as { code?: string })?.code;
-      if (code) {
-        setAuthError(formatFirebaseAuthError(err));
-      }
-    });
-  }, []);
 
   function formatFirebaseAuthError(err: unknown): string {
     const code = (err as { code?: string })?.code || '';
@@ -232,9 +223,9 @@ export const AdminDashboardPage: React.FC = () => {
       code === 'auth/internal-error'
     ) {
       if (isInIframe) {
-        return 'Your browser blocked or closed the Google sign-in popup inside the embedded preview. Click "Open Admin Portal in New Tab" below to sign in cleanly.';
+        return 'Popup was blocked inside the embedded preview frame. Use "Open CMS in New Tab" to connect your Google Account cleanly.';
       }
-      return 'The Google sign-in popup was blocked or closed. Allow popups for this site or use "Sign In via Redirect" below.';
+      return 'Google sign-in popup was blocked or closed. Allow popups or try Redirect Sign-In.';
     }
     if (code === 'auth/unauthorized-domain') {
       const host =
@@ -242,15 +233,85 @@ export const AdminDashboardPage: React.FC = () => {
       return `Domain "${host}" is not authorized in Firebase Authentication. Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.`;
     }
     if (code === 'auth/operation-not-allowed') {
-      return 'Google Sign-In is disabled in Firebase Authentication. Enable Google under Firebase Console → Authentication → Sign-in method.';
+      return 'Google Sign-In is not enabled in Firebase Authentication.';
     }
-    return rawMsg || 'Sign-in failed. Please try again.';
+    return rawMsg || 'Google sign-in failed. Please try again.';
   }
 
-  const handleGoogleSignIn = async () => {
-    if (signingIn) return;
+  useEffect(() => {
+    getRedirectResult(auth).catch((err) => {
+      const code = (err as { code?: string })?.code;
+      if (code) {
+        setAuthError(formatFirebaseAuthError(err));
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    setSettingsDraft(siteSettings);
+  }, [siteSettings]);
+
+  useEffect(() => {
+    if (!isAdmin) {
+      setProjectsList(publicProjects);
+      setTestimonialsList(publicTestimonials);
+    }
+  }, [isAdmin, publicProjects, publicTestimonials]);
+
+  const loadAdminWorkspace = useCallback(async () => {
+    if (!isAdmin) return;
+    setLoadingAdminData(true);
+    try {
+      const [projs, inqs, meds, tests] = await Promise.all([
+        adminFetchAllProjects(),
+        adminFetchInquiries(),
+        adminFetchMedia(),
+        adminFetchTestimonials(),
+      ]);
+      setProjectsList(projs);
+      setInquiriesList(inqs);
+      setMediaList(meds);
+      setTestimonialsList(tests);
+    } catch (err) {
+      setBannerMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to load Firestore records.',
+      });
+    } finally {
+      setLoadingAdminData(false);
+    }
+  }, [isAdmin]);
+
+  useEffect(() => {
+    if (cmsToken && authReady && isAdmin) {
+      loadAdminWorkspace();
+    }
+  }, [cmsToken, authReady, isAdmin, loadAdminWorkspace]);
+
+  // Password Gate Submit
+  const handleUnlockCms = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (unlocking) return;
+    setLoginError('');
+    setUnlocking(true);
+    try {
+      const res = await loginCmsWithPassword(loginPassword);
+      setCmsSession(res.token, res.envManaged);
+      setLoginPassword('');
+    } catch (err) {
+      setLoginError(
+        err instanceof Error ? err.message : 'Unable to unlock CMS.'
+      );
+    } finally {
+      setUnlocking(false);
+    }
+  };
+
+  // Google Firestore Connect
+  const handleConnectGoogle = async () => {
+    if (signingInGoogle) return;
     setAuthError('');
-    setSigningIn(true);
+    setSigningInGoogle(true);
     try {
       await signInWithPopup(auth, googleAuthProvider);
     } catch (err) {
@@ -266,27 +327,11 @@ export const AdminDashboardPage: React.FC = () => {
         setAuthError(formatFirebaseAuthError(err));
       }
     } finally {
-      setSigningIn(false);
+      setSigningInGoogle(false);
     }
   };
 
-  const handleRedirectSignIn = async () => {
-    if (signingIn) return;
-    setAuthError('');
-    setSigningIn(true);
-    try {
-      await signInWithRedirect(auth, googleAuthProvider);
-    } catch (err) {
-      setAuthError(formatFirebaseAuthError(err));
-      setSigningIn(false);
-    }
-  };
-
-  const handleSignOut = async () => {
-    await signOut(auth);
-  };
-
-  const handleSwitchAccount = async () => {
+  const handleSwitchGoogleAccount = async () => {
     setAuthError('');
     try {
       await signOut(auth);
@@ -296,7 +341,13 @@ export const AdminDashboardPage: React.FC = () => {
     }
   };
 
+  const handleDisconnectGoogle = async () => {
+    await signOut(auth);
+    setAuthError('');
+  };
+
   const handleSeedDatabase = async () => {
+    if (!isAdmin) return;
     setSeeding(true);
     setBannerMessage(null);
     try {
@@ -304,7 +355,7 @@ export const AdminDashboardPage: React.FC = () => {
       await Promise.all([loadAdminWorkspace(), refreshPublicData()]);
       setBannerMessage({
         type: 'success',
-        text: 'Default portfolio projects, testimonials, and website settings initialized in Firestore.',
+        text: 'Default portfolio projects, testimonials, and website settings synced to Cloud Firestore.',
       });
     } catch (err) {
       setBannerMessage({
@@ -316,59 +367,42 @@ export const AdminDashboardPage: React.FC = () => {
     }
   };
 
-  // Overview KPIs
-  const kpis = useMemo(() => {
-    const totalProjects = projectsList.length;
-    const publishedProjects = projectsList.filter((p) => p.published).length;
-    const draftProjects = totalProjects - publishedProjects;
-    const totalInquiries = inquiriesList.length;
-    const newInquiries = inquiriesList.filter((i) => i.status === 'New').length;
-    const pendingInquiries = inquiriesList.filter(
-      (i) => i.status === 'Contacted' || i.status === 'In Progress'
-    ).length;
-    return {
-      totalProjects,
-      publishedProjects,
-      draftProjects,
-      totalInquiries,
-      newInquiries,
-      pendingInquiries,
-    };
-  }, [projectsList, inquiriesList]);
-
-  // Project Handlers
-  const openNewProjectEditor = () => {
-    setEditingProject({
+  // Project Form Helpers
+  const openNewProjectForm = () => {
+    setProjectForm({
       ...EMPTY_PROJECT_FORM,
       displayOrder: projectsList.length + 1,
     });
     setToolsInput('React, TypeScript, Tailwind CSS');
     setScreenshotsInput('');
+    setShowManualImageUrl(false);
+    setActiveTab('add-project');
   };
 
-  const openEditProject = (proj: ProjectItem) => {
-    setEditingProject({ ...proj });
+  const openEditProjectForm = (proj: ProjectItem) => {
+    setProjectForm({ ...proj });
     setToolsInput((proj.tools || []).join(', '));
     setScreenshotsInput((proj.screenshots || []).join('\n'));
+    setShowManualImageUrl(false);
+    setActiveTab('add-project');
   };
 
-  const handleProjectImageUpload = async (
-    e: React.ChangeEvent<HTMLInputElement>,
+  const uploadProjectFile = async (
+    file: File,
     target: 'thumbnail' | 'screenshot' | 'video'
   ) => {
-    const file = e.target.files?.[0];
-    if (!file || !editingProject) return;
+    setUploadingProjectImage(true);
+    setBannerMessage(null);
     try {
       const uploaded = await uploadFileToServer(file);
       if (target === 'thumbnail') {
-        setEditingProject({ ...editingProject, thumbnailUrl: uploaded.url });
+        setProjectForm((prev) => ({ ...prev, thumbnailUrl: uploaded.url }));
       } else if (target === 'video') {
-        setEditingProject({ ...editingProject, videoUrl: uploaded.url });
+        setProjectForm((prev) => ({ ...prev, videoUrl: uploaded.url }));
       } else {
-        const nextList = screenshotsInput
-          ? `${screenshotsInput}\n${uploaded.url}`
-          : uploaded.url;
-        setScreenshotsInput(nextList);
+        setScreenshotsInput((prev) =>
+          prev ? `${prev}\n${uploaded.url}` : uploaded.url
+        );
       }
       setBannerMessage({
         type: 'success',
@@ -377,20 +411,39 @@ export const AdminDashboardPage: React.FC = () => {
     } catch (err) {
       setBannerMessage({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Upload failed.',
+        text: err instanceof Error ? err.message : 'File upload failed.',
       });
+    } finally {
+      setUploadingProjectImage(false);
+    }
+  };
+
+  const handleDropProjectImage = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragActive(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      await uploadProjectFile(file, 'thumbnail');
     }
   };
 
   const handleSaveProject = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingProject) return;
+    if (!projectForm.thumbnailUrl.trim()) {
+      setBannerMessage({
+        type: 'error',
+        text: 'Please upload a website screenshot or preview image before publishing.',
+      });
+      return;
+    }
+
     setSavingProject(true);
     setBannerMessage(null);
+
     try {
       const computedSlug =
-        editingProject.slug.trim() ||
-        editingProject.title
+        projectForm.slug.trim() ||
+        projectForm.title
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, '-')
           .replace(/^-|-$/g, '');
@@ -403,21 +456,57 @@ export const AdminDashboardPage: React.FC = () => {
         .map((s) => s.trim())
         .filter(Boolean);
 
-      await adminSaveProject(
-        {
-          ...editingProject,
-          slug: computedSlug || `project-${Date.now()}`,
-          tools: parsedTools,
-          screenshots: parsedScreenshots,
-        },
-        actorEmail
-      );
-      setEditingProject(null);
-      await Promise.all([loadAdminWorkspace(), refreshPublicData()]);
-      setBannerMessage({
-        type: 'success',
-        text: 'Project saved and synchronized with public portfolio.',
-      });
+      const finalScreenshots =
+        parsedScreenshots.length > 0
+          ? parsedScreenshots
+          : [projectForm.thumbnailUrl.trim()];
+
+      const payload: Omit<ProjectItem, 'id' | 'createdAt' | 'updatedAt'> & {
+        id?: string;
+      } = {
+        ...projectForm,
+        slug: computedSlug || `project-${Date.now()}`,
+        tools: parsedTools,
+        screenshots: finalScreenshots,
+        overview:
+          projectForm.overview.trim() || projectForm.shortDescription.trim(),
+      };
+
+      if (isAdmin) {
+        await adminSaveProject(payload, actorEmail);
+        await Promise.all([loadAdminWorkspace(), refreshPublicData()]);
+        setBannerMessage({
+          type: 'success',
+          text: `"${payload.title}" saved permanently in Cloud Firestore and published live.`,
+        });
+      } else {
+        const localItem: ProjectItem = {
+          ...payload,
+          id: payload.id || `local_${Date.now()}`,
+        };
+        setProjectsList((prev) => {
+          const exists = prev.some((p) => p.id === localItem.id);
+          return exists
+            ? prev.map((p) => (p.id === localItem.id ? localItem : p))
+            : [localItem, ...prev];
+        });
+        setPublicProjects((prev) => {
+          const exists = prev.some((p) => p.id === localItem.id);
+          const next = exists
+            ? prev.map((p) => (p.id === localItem.id ? localItem : p))
+            : [localItem, ...prev];
+          return next.filter((p) => p.published);
+        });
+        setBannerMessage({
+          type: 'success',
+          text: `"${payload.title}" added to your live preview portfolio. Connect Google Account above to save permanently in Cloud Firestore.`,
+        });
+      }
+
+      setProjectForm({ ...EMPTY_PROJECT_FORM, displayOrder: projectsList.length + 2 });
+      setToolsInput('React, TypeScript, Tailwind CSS');
+      setScreenshotsInput('');
+      setActiveTab('portfolio');
     } catch (err) {
       setBannerMessage({
         type: 'error',
@@ -429,12 +518,28 @@ export const AdminDashboardPage: React.FC = () => {
   };
 
   const handleToggleProjectPublish = async (proj: ProjectItem) => {
+    const nextPublished = !proj.published;
     try {
-      await adminSaveProject({ ...proj, published: !proj.published }, actorEmail);
-      await Promise.all([loadAdminWorkspace(), refreshPublicData()]);
+      if (isAdmin) {
+        await adminSaveProject({ ...proj, published: nextPublished }, actorEmail);
+        await Promise.all([loadAdminWorkspace(), refreshPublicData()]);
+      } else {
+        setProjectsList((prev) =>
+          prev.map((p) => (p.id === proj.id ? { ...p, published: nextPublished } : p))
+        );
+        setPublicProjects((prev) => {
+          if (nextPublished) {
+            const exists = prev.some((p) => p.id === proj.id);
+            return exists
+              ? prev.map((p) => (p.id === proj.id ? { ...p, published: true } : p))
+              : [{ ...proj, published: true }, ...prev];
+          }
+          return prev.filter((p) => p.id !== proj.id);
+        });
+      }
       setBannerMessage({
         type: 'success',
-        text: `${proj.title} is now ${!proj.published ? 'Published' : 'Unpublished'}.`,
+        text: `${proj.title} is now ${nextPublished ? 'Published' : 'Unpublished'}.`,
       });
     } catch (err) {
       setBannerMessage({
@@ -446,11 +551,16 @@ export const AdminDashboardPage: React.FC = () => {
 
   const handleDeleteProject = async (proj: ProjectItem) => {
     try {
-      await adminDeleteProject(proj.id, proj.title, actorEmail);
-      await Promise.all([loadAdminWorkspace(), refreshPublicData()]);
+      if (isAdmin) {
+        await adminDeleteProject(proj.id, proj.title, actorEmail);
+        await Promise.all([loadAdminWorkspace(), refreshPublicData()]);
+      } else {
+        setProjectsList((prev) => prev.filter((p) => p.id !== proj.id));
+        setPublicProjects((prev) => prev.filter((p) => p.id !== proj.id));
+      }
       setBannerMessage({
         type: 'success',
-        text: `Deleted project "${proj.title}".`,
+        text: `Removed project "${proj.title}".`,
       });
     } catch (err) {
       setBannerMessage({
@@ -468,7 +578,7 @@ export const AdminDashboardPage: React.FC = () => {
   };
 
   const handleSaveInquiryUpdate = async () => {
-    if (!selectedInquiry) return;
+    if (!selectedInquiry || !isAdmin) return;
     setSavingInquiry(true);
     try {
       await adminUpdateInquiry(
@@ -498,6 +608,7 @@ export const AdminDashboardPage: React.FC = () => {
   };
 
   const handleDeleteInquiry = async (inq: ClientInquiry) => {
+    if (!isAdmin) return;
     try {
       await adminDeleteInquiry(inq.id, inq.fullName, actorEmail);
       if (selectedInquiry?.id === inq.id) setSelectedInquiry(null);
@@ -522,18 +633,32 @@ export const AdminDashboardPage: React.FC = () => {
     setBannerMessage(null);
     try {
       const uploaded = await uploadFileToServer(file);
-      await adminCreateMedia(
-        {
-          title: mediaTitle.trim() || uploaded.filename,
-          category: mediaCategory,
-          url: uploaded.url,
-          mimeType: uploaded.mimeType,
-          sizeBytes: uploaded.sizeBytes,
-        },
-        actorEmail
-      );
+      if (isAdmin) {
+        await adminCreateMedia(
+          {
+            title: mediaTitle.trim() || uploaded.filename,
+            category: mediaCategory,
+            url: uploaded.url,
+            mimeType: uploaded.mimeType,
+            sizeBytes: uploaded.sizeBytes,
+          },
+          actorEmail
+        );
+        await loadAdminWorkspace();
+      } else {
+        setMediaList((prev) => [
+          {
+            id: `local_media_${Date.now()}`,
+            title: mediaTitle.trim() || uploaded.filename,
+            category: mediaCategory,
+            url: uploaded.url,
+            mimeType: uploaded.mimeType,
+            sizeBytes: uploaded.sizeBytes,
+          },
+          ...prev,
+        ]);
+      }
       setMediaTitle('');
-      await loadAdminWorkspace();
       setBannerMessage({
         type: 'success',
         text: `Uploaded "${uploaded.filename}" to Media Library.`,
@@ -550,8 +675,12 @@ export const AdminDashboardPage: React.FC = () => {
 
   const handleDeleteMedia = async (item: MediaItem) => {
     try {
-      await adminDeleteMedia(item.id, item.title, actorEmail);
-      await loadAdminWorkspace();
+      if (isAdmin) {
+        await adminDeleteMedia(item.id, item.title, actorEmail);
+        await loadAdminWorkspace();
+      } else {
+        setMediaList((prev) => prev.filter((m) => m.id !== item.id));
+      }
       setBannerMessage({ type: 'success', text: `Removed "${item.title}".` });
     } catch (err) {
       setBannerMessage({
@@ -566,12 +695,20 @@ export const AdminDashboardPage: React.FC = () => {
     setSavingSettings(true);
     setBannerMessage(null);
     try {
-      await adminSaveSiteSettings(settingsDraft, actorEmail);
-      await Promise.all([loadAdminWorkspace(), refreshPublicData()]);
-      setBannerMessage({
-        type: 'success',
-        text: 'Website content & settings saved live.',
-      });
+      if (isAdmin) {
+        await adminSaveSiteSettings(settingsDraft, actorEmail);
+        await Promise.all([loadAdminWorkspace(), refreshPublicData()]);
+        setBannerMessage({
+          type: 'success',
+          text: 'Website content & settings saved permanently in Cloud Firestore.',
+        });
+      } else {
+        setSiteSettings(settingsDraft);
+        setBannerMessage({
+          type: 'success',
+          text: 'Website settings updated in live preview. Connect Google Account above to persist permanently in Cloud Firestore.',
+        });
+      }
     } catch (err) {
       setBannerMessage({
         type: 'error',
@@ -586,12 +723,32 @@ export const AdminDashboardPage: React.FC = () => {
     e.preventDefault();
     if (!editingTestimonial) return;
     try {
-      await adminSaveTestimonial(editingTestimonial, actorEmail);
+      if (isAdmin) {
+        await adminSaveTestimonial(editingTestimonial, actorEmail);
+        await Promise.all([loadAdminWorkspace(), refreshPublicData()]);
+      } else {
+        const localItem: TestimonialItem = {
+          ...editingTestimonial,
+          id: editingTestimonial.id || `local_test_${Date.now()}`,
+        };
+        setTestimonialsList((prev) => {
+          const exists = prev.some((t) => t.id === localItem.id);
+          return exists
+            ? prev.map((t) => (t.id === localItem.id ? localItem : t))
+            : [...prev, localItem];
+        });
+        setPublicTestimonials((prev) => {
+          const exists = prev.some((t) => t.id === localItem.id);
+          const next = exists
+            ? prev.map((t) => (t.id === localItem.id ? localItem : t))
+            : [...prev, localItem];
+          return next.filter((t) => t.published);
+        });
+      }
       setEditingTestimonial(null);
-      await Promise.all([loadAdminWorkspace(), refreshPublicData()]);
       setBannerMessage({
         type: 'success',
-        text: 'Testimonial saved and updated on public site.',
+        text: 'Testimonial updated.',
       });
     } catch (err) {
       setBannerMessage({
@@ -603,8 +760,13 @@ export const AdminDashboardPage: React.FC = () => {
 
   const handleDeleteTestimonial = async (item: TestimonialItem) => {
     try {
-      await adminDeleteTestimonial(item.id, item.clientName, actorEmail);
-      await Promise.all([loadAdminWorkspace(), refreshPublicData()]);
+      if (isAdmin) {
+        await adminDeleteTestimonial(item.id, item.clientName, actorEmail);
+        await Promise.all([loadAdminWorkspace(), refreshPublicData()]);
+      } else {
+        setTestimonialsList((prev) => prev.filter((t) => t.id !== item.id));
+        setPublicTestimonials((prev) => prev.filter((t) => t.id !== item.id));
+      }
       setBannerMessage({ type: 'success', text: 'Testimonial removed.' });
     } catch (err) {
       setBannerMessage({
@@ -614,136 +776,146 @@ export const AdminDashboardPage: React.FC = () => {
     }
   };
 
-  // Auth Loading Gate
-  if (!authReady) {
-    return (
-      <div className="min-h-screen bg-[#071B3B] text-white flex items-center justify-center p-6">
-        <p className="text-sm text-[#DCEEFF]">Verifying admin session...</p>
-      </div>
-    );
-  }
+  // Change CMS Password
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cmsToken || changingPwd) return;
+    setBannerMessage(null);
 
-  // Unauthenticated Gate
-  if (!authUser) {
+    if (newPwd.length < 6) {
+      setBannerMessage({
+        type: 'error',
+        text: 'New password must be at least 6 characters.',
+      });
+      return;
+    }
+    if (newPwd !== confirmPwd) {
+      setBannerMessage({
+        type: 'error',
+        text: 'New password and confirmation do not match.',
+      });
+      return;
+    }
+
+    setChangingPwd(true);
+    try {
+      const res = await changeCmsPassword(cmsToken, currentPwd, newPwd);
+      setCmsSession(res.token, cmsEnvManaged);
+      setCurrentPwd('');
+      setNewPwd('');
+      setConfirmPwd('');
+      setBannerMessage({
+        type: 'success',
+        text: 'CMS login password updated securely.',
+      });
+    } catch (err) {
+      setBannerMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to update password.',
+      });
+    } finally {
+      setChangingPwd(false);
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // PASSWORD LOCK SCREEN (Step 1: Enter Password to Unlock CMS)
+  // -------------------------------------------------------------------------
+  if (!cmsToken) {
     return (
-      <div className="min-h-screen bg-[#071B3B] text-white flex items-center justify-center p-6">
-        <div className="max-w-md w-full rounded-2xl bg-white/5 border border-white/15 p-8 space-y-6">
-          <div className="flex items-center gap-3">
-            <span className="w-10 h-10 rounded-lg bg-black flex items-center justify-center border border-white/15">
-              <img
-                src={OFFICIAL_LOGO_URL}
-                alt="SOLMONIX TECHNOLOGY"
-                className="w-8 h-8 object-contain"
-                referrerPolicy="no-referrer"
-              />
-            </span>
-            <div>
-              <h1 className="text-lg font-bold">SOLMONIX Admin Portal</h1>
-              <p className="text-xs text-[#DCEEFF]/70">
-                Private Studio Management &amp; CMS
-              </p>
+      <div className="min-h-screen bg-[#071B3B] text-white flex items-center justify-center p-4 sm:p-6">
+        <div className="max-w-md w-full rounded-2xl bg-white text-[#111827] border border-[#E8EDF4] shadow-2xl overflow-hidden">
+          <div className="bg-[#071B3B] px-7 py-6 text-white flex items-center justify-between border-b border-white/10">
+            <div className="flex items-center gap-3">
+              <span className="w-10 h-10 rounded-xl bg-black flex items-center justify-center border border-white/15 shrink-0">
+                <img
+                  src={OFFICIAL_LOGO_URL}
+                  alt="SOLMONIX TECHNOLOGY"
+                  className="w-8 h-8 object-contain"
+                  referrerPolicy="no-referrer"
+                />
+              </span>
+              <div>
+                <h1 className="text-base font-bold tracking-tight">
+                  SOLMONIX CMS &amp; Admin Control
+                </h1>
+                <p className="text-xs text-[#DCEEFF]/75">
+                  Password-Protected Studio Workspace
+                </p>
+              </div>
             </div>
-          </div>
-
-          <p className="text-sm text-[#E8EDF4]/80 leading-relaxed">
-            Sign in with your authorized administrator Google account (
-            <span className="font-mono text-[#DCEEFF]">solmonix.tech@gmail.com</span>)
-            to manage projects, client inquiries, media assets, and live website copy.
-          </p>
-
-          {authError && (
-            <div className="text-xs text-red-200 bg-red-950/60 border border-red-400/35 rounded-lg p-3.5 leading-relaxed">
-              {authError}
-            </div>
-          )}
-
-          <div className="space-y-3">
-            <button
-              type="button"
-              onClick={handleGoogleSignIn}
-              disabled={signingIn}
-              className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#168BFF] text-white text-sm font-semibold hover:bg-white hover:text-[#071B3B] disabled:opacity-60 transition-colors"
-            >
-              <ShieldCheck className="w-4 h-4" />
-              {signingIn ? 'Opening Google Sign-In...' : 'Sign In with Google'}
-            </button>
-
-            {isInIframe ? (
-              <a
-                href="/#/admin"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl border border-white/20 bg-white/5 text-white text-xs font-semibold hover:bg-white/15 transition-colors"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                Open Admin Portal in New Tab
-              </a>
-            ) : (
-              <button
-                type="button"
-                onClick={handleRedirectSignIn}
-                disabled={signingIn}
-                className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl border border-white/20 bg-white/5 text-white text-xs font-semibold hover:bg-white/15 disabled:opacity-60 transition-colors"
-              >
-                Sign In via Full-Page Redirect
-              </button>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => navigate('/')}
-            className="w-full text-center text-xs text-[#DCEEFF]/70 hover:text-white transition-colors"
-          >
-            Return to Public Website
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  // Signed in, but NOT authorized admin
-  if (!isAdmin) {
-    return (
-      <div className="min-h-screen bg-[#071B3B] text-white flex items-center justify-center p-6">
-        <div className="max-w-md w-full rounded-2xl bg-white/5 border border-white/15 p-8 space-y-5">
-          <div className="flex items-center gap-3 text-amber-300">
-            <ShieldAlert className="w-6 h-6" />
-            <h1 className="text-lg font-bold">Administrator Access Required</h1>
-          </div>
-          <p className="text-sm text-[#E8EDF4]/80 leading-relaxed">
-            Signed in as <span className="font-mono">{authUser.email}</span>. This
-            account does not have administrator permissions for SOLMONIX TECHNOLOGY.
-            Please sign in with <span className="font-mono text-[#DCEEFF]">solmonix.tech@gmail.com</span>.
-          </p>
-          {authError && (
-            <p className="text-xs text-red-200 bg-red-950/60 border border-red-400/35 rounded-lg p-3">
-              {authError}
-            </p>
-          )}
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={handleSwitchAccount}
-              className="px-4 py-2.5 rounded-lg bg-[#168BFF] text-white text-sm font-semibold hover:bg-white hover:text-[#071B3B] transition-colors"
-            >
-              Switch Google Account
-            </button>
-            <button
-              type="button"
-              onClick={handleSignOut}
-              className="px-4 py-2.5 rounded-lg bg-white text-[#071B3B] text-sm font-semibold"
-            >
-              Sign Out
-            </button>
             <button
               type="button"
               onClick={() => navigate('/')}
-              className="px-4 py-2.5 rounded-lg border border-white/20 text-sm text-white"
+              className="w-8 h-8 rounded-lg flex items-center justify-center text-[#E8EDF4]/75 hover:text-white hover:bg-white/10 transition-colors"
+              aria-label="Close CMS"
             >
-              Public Website
+              <X className="w-4 h-4" />
             </button>
           </div>
+
+          <form onSubmit={handleUnlockCms} className="p-7 space-y-5">
+            <p className="text-sm text-[#111827]/75 leading-relaxed">
+              Enter your CMS password to manage portfolio projects, upload work,
+              review client inquiries, and connect your studio email inside.
+            </p>
+
+            {loginError && (
+              <div className="rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs font-medium text-red-700">
+                {loginError}
+              </div>
+            )}
+
+            <div>
+              <label
+                htmlFor="cms-password-input"
+                className="block text-xs font-semibold text-[#071B3B] mb-1.5"
+              >
+                CMS Password
+              </label>
+              <div className="relative">
+                <input
+                  id="cms-password-input"
+                  type={showLoginPassword ? 'text' : 'password'}
+                  required
+                  autoFocus
+                  value={loginPassword}
+                  onChange={(e) => setLoginPassword(e.target.value)}
+                  placeholder="Enter CMS password"
+                  className="w-full pl-3.5 pr-11 py-3 rounded-xl border border-[#E8EDF4] text-sm text-[#071B3B] focus:outline-none focus:border-[#168BFF]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowLoginPassword((prev) => !prev)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[#111827]/50 hover:text-[#071B3B]"
+                  aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
+                >
+                  {showLoginPassword ? (
+                    <EyeOff className="w-4 h-4" />
+                  ) : (
+                    <Eye className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={unlocking}
+              className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#168BFF] text-white text-sm font-semibold hover:bg-[#071B3B] disabled:opacity-60 transition-colors"
+            >
+              <Lock className="w-4 h-4" />
+              {unlocking ? 'Unlocking CMS...' : 'Unlock CMS & Admin Control'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="w-full text-center text-xs font-medium text-[#111827]/60 hover:text-[#071B3B] transition-colors"
+            >
+              Return to Public Website
+            </button>
+          </form>
         </div>
       </div>
     );
@@ -759,326 +931,691 @@ export const AdminDashboardPage: React.FC = () => {
       ? mediaList
       : mediaList.filter((m) => m.category === mediaFilter);
 
+  // -------------------------------------------------------------------------
+  // UNLOCKED CMS & ADMIN CONTROL WORKSPACE
+  // -------------------------------------------------------------------------
   return (
-    <div className="min-h-screen bg-[#E8EDF4]/50 flex flex-col lg:flex-row">
-      {/* Sidebar */}
-      <aside className="w-full lg:w-64 bg-[#071B3B] text-white shrink-0 flex flex-col justify-between border-b lg:border-b-0 lg:border-r border-white/10">
-        <div>
-          <div className="p-5 border-b border-white/10 flex items-center gap-3">
-            <span className="w-9 h-9 rounded-lg bg-black flex items-center justify-center border border-white/15 shrink-0">
-              <img
-                src={OFFICIAL_LOGO_URL}
-                alt="SOLMONIX"
-                className="w-7 h-7 object-contain"
-                referrerPolicy="no-referrer"
-              />
-            </span>
-            <div className="min-w-0">
-              <p className="text-sm font-bold truncate">SOLMONIX Admin</p>
-              <p className="text-[11px] text-[#DCEEFF]/70 truncate">
-                {authUser.email}
-              </p>
+    <div className="min-h-screen bg-[#E8EDF4]/45 text-[#111827]">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
+        <div className="rounded-2xl bg-white border border-[#E8EDF4] shadow-sm overflow-hidden">
+          {/* Top Header Bar */}
+          <header className="px-6 py-4 border-b border-[#E8EDF4] flex flex-wrap items-center justify-between gap-4 bg-white">
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-xl bg-[#071B3B] flex items-center justify-center text-[#168BFF] shrink-0">
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <div>
+                <h1 className="text-base sm:text-lg font-bold text-[#071B3B] font-mono tracking-tight">
+                  SOLMONIX CMS &amp; Admin Control
+                </h1>
+              </div>
             </div>
-          </div>
 
-          <nav className="p-3 flex lg:flex-col gap-1 overflow-x-auto">
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={lockCms}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#E8EDF4] bg-white text-xs font-semibold text-[#071B3B] hover:border-[#168BFF] transition-colors whitespace-nowrap"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                Lock CMS
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/')}
+                className="w-9 h-9 rounded-xl border border-[#E8EDF4] flex items-center justify-center text-[#111827]/65 hover:text-[#071B3B] hover:bg-[#E8EDF4]/40 transition-colors"
+                aria-label="Return to Public Website"
+                title="Close & Return to Website"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </header>
+
+          {/* Horizontal Tab Strip */}
+          <nav
+            className="px-6 py-3.5 border-b border-[#E8EDF4] bg-white flex flex-wrap items-center gap-2"
+            aria-label="CMS Sections"
+          >
             {(
               [
-                { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-                { id: 'projects', label: 'Projects', icon: FolderKanban },
-                { id: 'inquiries', label: 'Client Inquiries', icon: Inbox },
-                { id: 'media', label: 'Media Library', icon: ImageIcon },
-                { id: 'content', label: 'Website Content', icon: FileText },
+                {
+                  id: 'inquiries',
+                  label: `Client Inquiries (${inquiriesList.length})`,
+                  icon: Inbox,
+                },
+                {
+                  id: 'portfolio',
+                  label: `Manage Portfolio (${projectsList.length})`,
+                  icon: FolderKanban,
+                },
+                {
+                  id: 'add-project',
+                  label: projectForm.id ? 'Edit Project' : 'Add New Project',
+                  icon: Plus,
+                },
+                {
+                  id: 'media',
+                  label: 'Media Library',
+                  icon: ImageIcon,
+                },
+                {
+                  id: 'content',
+                  label: 'Website Content',
+                  icon: FileText,
+                },
+                {
+                  id: 'password',
+                  label: 'Change Password',
+                  icon: KeyRound,
+                },
               ] as const
-            ).map((item) => {
-              const Icon = item.icon;
-              const active = activeTab === item.id;
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
               return (
                 <button
-                  key={item.id}
+                  key={tab.id}
                   type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  className={`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium whitespace-nowrap transition-colors ${
+                  onClick={() => {
+                    if (tab.id === 'add-project' && !projectForm.id) {
+                      openNewProjectForm();
+                    } else {
+                      setActiveTab(tab.id);
+                    }
+                  }}
+                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors ${
                     active
-                      ? 'bg-[#168BFF] text-white font-semibold'
-                      : 'text-[#E8EDF4]/75 hover:bg-white/10 hover:text-white'
+                      ? 'bg-[#168BFF] text-white shadow-sm'
+                      : 'text-[#071B3B]/80 hover:bg-[#E8EDF4]/60 hover:text-[#071B3B]'
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
-                  <span>{item.label}</span>
-                  {item.id === 'inquiries' && kpis.newInquiries > 0 && (
-                    <span className="ml-auto text-xs font-mono bg-white/20 px-1.5 py-0.5 rounded tabular-nums">
-                      {kpis.newInquiries}
-                    </span>
-                  )}
+                  <span>{tab.label}</span>
                 </button>
               );
             })}
           </nav>
-        </div>
 
-        <div className="p-4 border-t border-white/10 flex lg:flex-col gap-2">
-          <button
-            type="button"
-            onClick={() => navigate('/')}
-            className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition-colors"
-          >
-            <Globe className="w-4 h-4" />
-            View Live Website
-          </button>
-          <button
-            type="button"
-            onClick={handleSignOut}
-            className="flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium text-[#E8EDF4]/70 hover:text-white transition-colors"
-          >
-            <LogOut className="w-4 h-4" />
-            Sign Out
-          </button>
-        </div>
-      </aside>
-
-      {/* Main Content Area */}
-      <main className="flex-1 min-w-0 p-5 sm:p-8 space-y-6">
-        {/* Top Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[#E8EDF4]">
-          <div>
-            <p className="text-xs text-[#111827]/60">
-              Admin Workspace /{' '}
-              <span className="capitalize font-medium text-[#071B3B]">
-                {activeTab}
-              </span>
-            </p>
-            <h1 className="text-2xl font-bold text-[#071B3B] mt-0.5 capitalize">
-              {activeTab === 'content' ? 'Website Content Management' : activeTab}
-            </h1>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('projects');
-                openNewProjectEditor();
-              }}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#168BFF] text-white text-xs font-semibold hover:bg-[#071B3B] transition-colors"
-            >
-              <Plus className="w-4 h-4" />
-              Upload Website / Work
-            </button>
-            {projectsList.length === 0 && !loadingAdminData && (
-              <button
-                type="button"
-                onClick={handleSeedDatabase}
-                disabled={seeding}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#071B3B] text-white text-xs font-semibold hover:bg-[#168BFF] transition-colors"
-              >
-                <Database className="w-4 h-4" />
-                {seeding
-                  ? 'Initializing Database...'
-                  : 'Initialize Default Content in Firestore'}
-              </button>
-            )}
-          </div>
-        </div>
-
-        {bannerMessage && (
+          {/* Persistent Cloud Firestore Connection Banner (Matching Screenshot Workflow) */}
           <div
-            role="status"
-            className={`rounded-xl px-4 py-3 text-sm flex items-center justify-between gap-4 border ${
-              bannerMessage.type === 'success'
-                ? 'bg-[#DCEEFF]/60 border-[#168BFF]/30 text-[#071B3B]'
-                : 'bg-red-50 border-red-200 text-red-700'
+            className={`px-6 py-3.5 border-b border-[#E8EDF4] flex flex-wrap items-center justify-between gap-4 ${
+              isAdmin
+                ? 'bg-[#DCEEFF]/45 text-[#071B3B]'
+                : 'bg-[#DCEEFF]/30 text-[#071B3B]'
             }`}
           >
-            <span className="flex items-center gap-2 font-medium">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              {bannerMessage.text}
-            </span>
-            <button
-              type="button"
-              onClick={() => setBannerMessage(null)}
-              className="text-xs font-semibold underline"
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
-
-        {/* TAB 1: OVERVIEW */}
-        {activeTab === 'overview' && (
-          <div className="space-y-8">
-            <div className="grid grid-cols-2 lg:grid-cols-6 gap-4">
-              {[
-                { label: 'Total Projects', value: kpis.totalProjects },
-                { label: 'Published Projects', value: kpis.publishedProjects },
-                { label: 'Draft Projects', value: kpis.draftProjects },
-                { label: 'Total Inquiries', value: kpis.totalInquiries },
-                { label: 'New Inquiries', value: kpis.newInquiries },
-                { label: 'Pending Inquiries', value: kpis.pendingInquiries },
-              ].map((stat) => (
-                <div
-                  key={stat.label}
-                  className="rounded-xl bg-white border border-[#E8EDF4] p-5"
-                >
-                  <p className="text-xs text-[#111827]/60">{stat.label}</p>
-                  <p className="text-2xl font-extrabold text-[#071B3B] font-mono tabular-nums mt-1.5">
-                    {stat.value}
-                  </p>
-                </div>
-              ))}
+            <div className="flex items-start sm:items-center gap-2.5 text-xs sm:text-sm min-w-0">
+              <Cloud className="w-4 h-4 text-[#168BFF] shrink-0 mt-0.5 sm:mt-0" />
+              {isAdmin ? (
+                <span>
+                  Connected as{' '}
+                  <strong className="font-mono">{authUser?.email}</strong> — all
+                  portfolio projects, images &amp; inquiries save permanently in
+                  Cloud Firestore.
+                </span>
+              ) : authUser ? (
+                <span>
+                  Signed in as{' '}
+                  <strong className="font-mono">{authUser.email}</strong>. Switch to{' '}
+                  <strong className="font-mono">solmonix.tech@gmail.com</strong> to
+                  save permanently in Cloud Firestore.
+                </span>
+              ) : (
+                <span>
+                  Continue with{' '}
+                  <strong className="font-mono">solmonix.tech@gmail.com</strong> to
+                  save portfolio projects, images &amp; inquiries permanently in
+                  Cloud Firestore.
+                </span>
+              )}
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-              {/* Recent Inquiries */}
-              <div className="lg:col-span-7 rounded-2xl bg-white border border-[#E8EDF4] p-6">
-                <div className="flex items-center justify-between mb-4">
-                  <h2 className="text-base font-bold text-[#071B3B]">
-                    Recent Client Inquiries
-                  </h2>
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              {isAdmin ? (
+                <>
+                  {projectsList.length === 0 && !loadingAdminData && (
+                    <button
+                      type="button"
+                      onClick={handleSeedDatabase}
+                      disabled={seeding}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#071B3B] text-white text-xs font-semibold hover:bg-[#168BFF] transition-colors whitespace-nowrap"
+                    >
+                      <Database className="w-3.5 h-3.5" />
+                      {seeding ? 'Syncing...' : 'Sync Default Data'}
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => setActiveTab('inquiries')}
-                    className="text-xs font-semibold text-[#168BFF] hover:underline"
+                    onClick={handleDisconnectGoogle}
+                    className="px-3.5 py-2 rounded-xl border border-[#E8EDF4] bg-white text-xs font-semibold text-[#071B3B] hover:border-[#168BFF] transition-colors whitespace-nowrap"
                   >
-                    Manage All
+                    Disconnect Google
                   </button>
-                </div>
-
-                {inquiriesList.length === 0 ? (
-                  <p className="text-sm text-[#111827]/60 py-6">
-                    No client inquiries submitted yet. New submissions from the Contact
-                    page or Project Assistant will appear here immediately.
-                  </p>
-                ) : (
-                  <div className="divide-y divide-[#E8EDF4]">
-                    {inquiriesList.slice(0, 5).map((inq) => (
-                      <div
-                        key={inq.id}
-                        className="py-3.5 flex items-center justify-between gap-4"
-                      >
-                        <div className="min-w-0">
-                          <p className="text-sm font-semibold text-[#071B3B] truncate">
-                            {inq.fullName}{' '}
-                            <span className="font-normal text-[#111827]/60">
-                              · {inq.serviceRequired}
-                            </span>
-                          </p>
-                          <p className="text-xs text-[#111827]/60 truncate">
-                            {inq.budget} · {inq.timeline}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            openInquiryDetail(inq);
-                            setActiveTab('inquiries');
-                          }}
-                          className="text-xs font-semibold text-[#168BFF] hover:underline shrink-0"
-                        >
-                          {inq.status} · Review
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Recent Activities */}
-              <div className="lg:col-span-5 rounded-2xl bg-white border border-[#E8EDF4] p-6">
-                <h2 className="text-base font-bold text-[#071B3B] mb-4">
-                  Recent Admin Activities
-                </h2>
-                {activitiesList.length === 0 ? (
-                  <p className="text-sm text-[#111827]/60 py-6">
-                    Admin activity history will log here as you create, publish, or
-                    update portfolio records.
-                  </p>
-                ) : (
-                  <div className="divide-y divide-[#E8EDF4]">
-                    {activitiesList.slice(0, 7).map((act) => (
-                      <div key={act.id} className="py-3 text-xs">
-                        <p className="font-semibold text-[#071B3B]">
-                          {act.action}
-                        </p>
-                        <p className="text-[#111827]/65 mt-0.5">
-                          {act.target} ·{' '}
-                          {act.createdAt
-                            ? new Date(act.createdAt).toLocaleString()
-                            : 'Just now'}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+                </>
+              ) : authUser ? (
+                <button
+                  type="button"
+                  onClick={handleSwitchGoogleAccount}
+                  className="px-4 py-2 rounded-xl bg-[#168BFF] text-white text-xs font-semibold hover:bg-[#071B3B] transition-colors whitespace-nowrap"
+                >
+                  Switch to solmonix.tech@gmail.com
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleConnectGoogle}
+                    disabled={signingInGoogle}
+                    className="px-4 py-2 rounded-xl bg-[#168BFF] text-white text-xs font-semibold hover:bg-[#071B3B] disabled:opacity-60 transition-colors whitespace-nowrap"
+                  >
+                    {signingInGoogle ? 'Connecting...' : 'Continue with Email / Google'}
+                  </button>
+                  {isInIframe && (
+                    <a
+                      href="/#/admin"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-[#E8EDF4] bg-white text-xs font-semibold text-[#071B3B] hover:border-[#168BFF] whitespace-nowrap"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      New Tab
+                    </a>
+                  )}
+                </>
+              )}
             </div>
           </div>
-        )}
 
-        {/* TAB 2: PROJECTS MANAGEMENT */}
-        {activeTab === 'projects' && (
-          <div className="space-y-6">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <p className="text-sm text-[#111827]/75">
-                Add, edit, publish/unpublish, and manage portfolio case studies.
-                Published items sync directly to the public portfolio.
-              </p>
+          {authError && (
+            <div className="mx-6 mt-5 rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-3">
+              <span>{authError}</span>
+              {isInIframe && (
+                <a
+                  href="/#/admin"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-semibold text-[#168BFF] hover:underline shrink-0"
+                >
+                  Open CMS in New Tab
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
+            </div>
+          )}
+
+          {bannerMessage && (
+            <div
+              role="status"
+              className={`mx-6 mt-5 rounded-xl px-4 py-3 text-sm flex items-center justify-between gap-4 border ${
+                bannerMessage.type === 'success'
+                  ? 'bg-[#DCEEFF]/55 border-[#168BFF]/30 text-[#071B3B]'
+                  : 'bg-red-50 border-red-200 text-red-700'
+              }`}
+            >
+              <span className="flex items-center gap-2 font-medium">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                {bannerMessage.text}
+              </span>
               <button
                 type="button"
-                onClick={openNewProjectEditor}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#168BFF] text-white text-sm font-semibold hover:bg-[#071B3B] transition-colors"
+                onClick={() => setBannerMessage(null)}
+                className="text-xs font-semibold underline shrink-0"
               >
-                <Plus className="w-4 h-4" />
-                Add Project
+                Dismiss
               </button>
             </div>
+          )}
 
-            {editingProject && (
-              <form
-                onSubmit={handleSaveProject}
-                className="rounded-2xl bg-white border border-[#168BFF]/40 p-6 sm:p-8 space-y-5"
-              >
-                <div className="flex items-center justify-between pb-3 border-b border-[#E8EDF4]">
-                  <h2 className="text-lg font-bold text-[#071B3B]">
-                    {editingProject.id ? 'Edit Project' : 'New Portfolio Project'}
-                  </h2>
+          {/* Main Tab Content Area */}
+          <div className="p-6 sm:p-8">
+            {/* ============================================================== */}
+            {/* TAB 1: CLIENT INQUIRIES (Matching Screenshot 2) */}
+            {/* ============================================================== */}
+            {activeTab === 'inquiries' && (
+              <div className="space-y-6">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <h2 className="text-lg font-bold text-[#071B3B]">
+                      Client Inquiries Log
+                    </h2>
+                    <p className="text-xs sm:text-sm text-[#111827]/65 mt-0.5">
+                      Every Contact form and Project Assistant submission appears here
+                      and syncs with Cloud Firestore.
+                    </p>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => setEditingProject(null)}
-                    className="text-xs font-semibold text-[#111827]/60 hover:text-[#071B3B]"
+                    onClick={loadAdminWorkspace}
+                    disabled={!isAdmin || loadingAdminData}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[#E8EDF4] bg-[#E8EDF4]/40 text-xs font-semibold text-[#071B3B] hover:border-[#168BFF] disabled:opacity-50 transition-colors"
                   >
-                    Cancel
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${loadingAdminData ? 'animate-spin' : ''}`}
+                    />
+                    Refresh
                   </button>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                      Project Title *
+                {!isAdmin ? (
+                  <div className="rounded-2xl border-2 border-dashed border-[#E8EDF4] p-12 text-center space-y-3">
+                    <Mail className="w-9 h-9 text-[#111827]/35 mx-auto" />
+                    <p className="text-sm font-bold text-[#071B3B]">
+                      Connect Google Email to Load Inquiries
+                    </p>
+                    <p className="text-xs text-[#111827]/65 max-w-md mx-auto">
+                      Client inquiries contain private contact details and are
+                      protected in Cloud Firestore. Click &ldquo;Continue with Email /
+                      Google&rdquo; above as{' '}
+                      <span className="font-mono">solmonix.tech@gmail.com</span> to
+                      view and manage submissions.
+                    </p>
+                  </div>
+                ) : inquiriesList.length === 0 ? (
+                  <div className="rounded-2xl border-2 border-dashed border-[#E8EDF4] p-12 text-center space-y-2.5">
+                    <Mail className="w-9 h-9 text-[#111827]/35 mx-auto" />
+                    <p className="text-sm font-bold text-[#071B3B]">
+                      No inquiries yet.
+                    </p>
+                    <p className="text-xs text-[#111827]/65">
+                      Submissions from the Contact form or Project Assistant will
+                      appear here automatically.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-5">
+                    <div className="flex flex-wrap items-center gap-2 p-1.5 rounded-xl bg-[#E8EDF4]/45 border border-[#E8EDF4] w-fit">
+                      {(['All', ...INQUIRY_STATUSES] as const).map((status) => (
+                        <button
+                          key={status}
+                          type="button"
+                          onClick={() => setInquiryFilter(status)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                            inquiryFilter === status
+                              ? 'bg-[#071B3B] text-white'
+                              : 'text-[#111827]/70 hover:text-[#071B3B]'
+                          }`}
+                        >
+                          {status}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                      <div className="lg:col-span-6 rounded-2xl bg-white border border-[#E8EDF4] divide-y divide-[#E8EDF4]">
+                        {filteredInquiries.length === 0 ? (
+                          <p className="p-8 text-center text-sm text-[#111827]/60">
+                            No inquiries match this filter.
+                          </p>
+                        ) : (
+                          filteredInquiries.map((inq) => (
+                            <button
+                              key={inq.id}
+                              type="button"
+                              onClick={() => openInquiryDetail(inq)}
+                              className={`w-full text-left p-5 transition-colors ${
+                                selectedInquiry?.id === inq.id
+                                  ? 'bg-[#DCEEFF]/40'
+                                  : 'hover:bg-[#E8EDF4]/25'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2 mb-1">
+                                <span className="text-sm font-bold text-[#071B3B]">
+                                  {inq.fullName}
+                                </span>
+                                <span className="text-xs font-semibold text-[#168BFF]">
+                                  {inq.status}
+                                </span>
+                              </div>
+                              <p className="text-xs text-[#111827]/75">
+                                {inq.serviceRequired} · {inq.budget} · {inq.timeline}
+                              </p>
+                              <p className="text-xs text-[#111827]/55 mt-1 truncate">
+                                {inq.description}
+                              </p>
+                            </button>
+                          ))
+                        )}
+                      </div>
+
+                      <div className="lg:col-span-6 rounded-2xl bg-white border border-[#E8EDF4] p-6">
+                        {!selectedInquiry ? (
+                          <p className="text-sm text-[#111827]/60 py-10 text-center">
+                            Select an inquiry to inspect details, add private notes, or
+                            contact the client directly.
+                          </p>
+                        ) : (
+                          <div className="space-y-5">
+                            <div className="flex items-start justify-between gap-4 pb-4 border-b border-[#E8EDF4]">
+                              <div>
+                                <h3 className="text-lg font-bold text-[#071B3B]">
+                                  {selectedInquiry.fullName}
+                                </h3>
+                                <p className="text-xs text-[#111827]/65 mt-0.5">
+                                  {selectedInquiry.businessName || 'Independent Client'}{' '}
+                                  ·{' '}
+                                  {selectedInquiry.createdAt
+                                    ? new Date(selectedInquiry.createdAt).toLocaleString()
+                                    : 'Recent'}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteInquiry(selectedInquiry)}
+                                className="p-2 rounded-lg border border-red-200 text-red-600 hover:bg-red-50"
+                                aria-label="Delete inquiry"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                              <div className="p-3 rounded-xl bg-[#E8EDF4]/40">
+                                <span className="text-[#111827]/55 block">Email</span>
+                                <span className="font-semibold text-[#071B3B]">
+                                  {selectedInquiry.email}
+                                </span>
+                              </div>
+                              <div className="p-3 rounded-xl bg-[#E8EDF4]/40">
+                                <span className="text-[#111827]/55 block">Phone</span>
+                                <span className="font-semibold font-mono text-[#071B3B]">
+                                  {selectedInquiry.phone}
+                                </span>
+                              </div>
+                              <div className="p-3 rounded-xl bg-[#E8EDF4]/40">
+                                <span className="text-[#111827]/55 block">Service</span>
+                                <span className="font-semibold text-[#071B3B]">
+                                  {selectedInquiry.serviceRequired}
+                                </span>
+                              </div>
+                              <div className="p-3 rounded-xl bg-[#E8EDF4]/40">
+                                <span className="text-[#111827]/55 block">
+                                  Budget &amp; Timeline
+                                </span>
+                                <span className="font-semibold text-[#071B3B]">
+                                  {selectedInquiry.budget} · {selectedInquiry.timeline}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div>
+                              <p className="text-xs font-semibold text-[#071B3B] mb-1">
+                                Project Description
+                              </p>
+                              <p className="text-sm text-[#111827]/80 leading-relaxed bg-[#E8EDF4]/25 p-3.5 rounded-xl border border-[#E8EDF4]">
+                                {selectedInquiry.description}
+                              </p>
+                            </div>
+
+                            <div className="flex flex-wrap gap-3">
+                              <a
+                                href={`https://wa.me/${selectedInquiry.phone.replace(/\D/g, '')}?text=${encodeURIComponent(
+                                  `Hello ${selectedInquiry.fullName}, thank you for contacting SOLMONIX TECHNOLOGY regarding ${selectedInquiry.serviceRequired}.`
+                                )}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#071B3B] text-white text-xs font-semibold hover:bg-[#168BFF] transition-colors"
+                              >
+                                <MessageSquare className="w-3.5 h-3.5" />
+                                Contact on WhatsApp
+                              </a>
+                              <a
+                                href={`mailto:${selectedInquiry.email}?subject=${encodeURIComponent(
+                                  `SOLMONIX TECHNOLOGY — Re: ${selectedInquiry.serviceRequired} Inquiry`
+                                )}`}
+                                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[#E8EDF4] text-[#071B3B] text-xs font-semibold hover:border-[#168BFF]"
+                              >
+                                <Mail className="w-3.5 h-3.5" />
+                                Reply via Email
+                              </a>
+                            </div>
+
+                            <div className="pt-4 border-t border-[#E8EDF4] space-y-3">
+                              <div>
+                                <label className="block text-xs font-semibold text-[#071B3B] mb-1">
+                                  Inquiry Status
+                                </label>
+                                <select
+                                  value={inquiryStatusDraft}
+                                  onChange={(e) =>
+                                    setInquiryStatusDraft(e.target.value as InquiryStatus)
+                                  }
+                                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm bg-white"
+                                >
+                                  {INQUIRY_STATUSES.map((s) => (
+                                    <option key={s} value={s}>
+                                      {s}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+
+                              <div>
+                                <label className="block text-xs font-semibold text-[#071B3B] mb-1">
+                                  Private Admin Notes
+                                </label>
+                                <textarea
+                                  rows={3}
+                                  value={inquiryNotesDraft}
+                                  onChange={(e) => setInquiryNotesDraft(e.target.value)}
+                                  placeholder="Internal follow-up notes, quotes, call summaries..."
+                                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
+                                />
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={handleSaveInquiryUpdate}
+                                disabled={savingInquiry}
+                                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#168BFF] text-white text-xs font-semibold hover:bg-[#071B3B] transition-colors"
+                              >
+                                <Save className="w-3.5 h-3.5" />
+                                {savingInquiry ? 'Saving...' : 'Save Inquiry Update'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* ============================================================== */}
+            {/* TAB 2: MANAGE PORTFOLIO (Matching Screenshot 1 Card List) */}
+            {/* ============================================================== */}
+            {activeTab === 'portfolio' && (
+              <div className="space-y-6">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <h2 className="text-lg font-bold text-[#071B3B]">
+                      Active Portfolio Case Studies
+                    </h2>
+                    <p className="text-xs sm:text-sm text-[#111827]/65 mt-0.5">
+                      Adding, editing, or deleting a project updates the live Homepage
+                      and Portfolio page immediately.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={openNewProjectForm}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#168BFF] text-white text-sm font-semibold hover:bg-[#071B3B] transition-colors whitespace-nowrap"
+                  >
+                    <Plus className="w-4 h-4" />
+                    Add Project
+                  </button>
+                </div>
+
+                {projectsList.length === 0 ? (
+                  <div className="rounded-2xl border-2 border-dashed border-[#E8EDF4] p-12 text-center space-y-3">
+                    <p className="text-sm font-bold text-[#071B3B]">
+                      No portfolio case studies yet.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={openNewProjectForm}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#168BFF] text-white text-xs font-semibold"
+                    >
+                      <Plus className="w-4 h-4" />
+                      Add Your First Project
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {projectsList.map((proj) => (
+                      <div
+                        key={proj.id}
+                        className="rounded-2xl border border-[#E8EDF4] bg-[#E8EDF4]/20 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:border-[#168BFF]/40 transition-colors"
+                      >
+                        <div className="flex items-center gap-4 min-w-0">
+                          <div className="w-20 h-14 rounded-xl overflow-hidden bg-[#071B3B] border border-[#E8EDF4] shrink-0">
+                            <SafeImage
+                              src={proj.thumbnailUrl}
+                              alt={proj.title}
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="text-sm sm:text-base font-bold text-[#071B3B] truncate">
+                              {proj.title}
+                            </p>
+                            <p className="text-xs text-[#111827]/70 truncate">
+                              {proj.category}
+                              {proj.tools?.length
+                                ? ` · ${proj.tools.slice(0, 3).join(' · ')}`
+                                : ''}
+                            </p>
+                            <p className="text-xs text-[#168BFF] truncate">
+                              {proj.liveUrl ||
+                                proj.clientIndustry ||
+                                (proj.published ? 'Published' : 'Draft')}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleProjectPublish(proj)}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8EDF4] bg-white text-xs font-semibold text-[#071B3B] hover:border-[#168BFF] transition-colors"
+                          >
+                            {proj.published ? (
+                              <>
+                                <Eye className="w-3.5 h-3.5 text-[#168BFF]" />
+                                Live
+                              </>
+                            ) : (
+                              <>
+                                <EyeOff className="w-3.5 h-3.5 text-[#111827]/50" />
+                                Draft
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditProjectForm(proj)}
+                            className="px-3 py-2 rounded-xl border border-[#E8EDF4] bg-white text-xs font-semibold text-[#071B3B] hover:border-[#168BFF] transition-colors"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteProject(proj)}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-red-200 bg-white text-xs font-semibold text-red-600 hover:bg-red-50 transition-colors"
+                            aria-label={`Delete ${proj.title}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* ============================================================== */}
+            {/* TAB 3: ADD NEW PROJECT (Matching Screenshot 3 Upload Format) */}
+            {/* ============================================================== */}
+            {activeTab === 'add-project' && (
+              <form onSubmit={handleSaveProject} className="space-y-6">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="text-lg font-bold text-[#071B3B]">
+                      {projectForm.id ? 'Edit Portfolio Project' : 'Add New Project'}
+                    </h2>
+                    <p className="text-xs text-[#111827]/65 mt-0.5">
+                      Upload a website screenshot or creative preview and publish
+                      directly to your portfolio.
+                    </p>
+                  </div>
+                  {projectForm.id && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProjectForm({ ...EMPTY_PROJECT_FORM });
+                        setActiveTab('portfolio');
+                      }}
+                      className="text-xs font-semibold text-[#111827]/65 hover:text-[#071B3B]"
+                    >
+                      Cancel Edit
+                    </button>
+                  )}
+                </div>
+
+                {/* Row 1: Client / Project Title + Industry / Service Area */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#071B3B] mb-1.5">
+                      Client / Project Title *
                     </label>
                     <input
                       type="text"
                       required
-                      value={editingProject.title}
+                      value={projectForm.title}
                       onChange={(e) =>
-                        setEditingProject({ ...editingProject, title: e.target.value })
+                        setProjectForm({ ...projectForm, title: e.target.value })
                       }
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
+                      placeholder="e.g. Meridian Treasury — Corporate Platform"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm focus:outline-none focus:border-[#168BFF]"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-[#071B3B] mb-1">
+                    <label className="block text-xs font-semibold text-[#071B3B] mb-1.5">
+                      Industry / Client Focus
+                    </label>
+                    <input
+                      type="text"
+                      value={projectForm.clientIndustry}
+                      onChange={(e) =>
+                        setProjectForm({
+                          ...projectForm,
+                          clientIndustry: e.target.value,
+                        })
+                      }
+                      placeholder="e.g. FinTech, Real Estate, E-Commerce"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm focus:outline-none focus:border-[#168BFF]"
+                    />
+                  </div>
+                </div>
+
+                {/* Row 2: Category + Platform & Tech */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#071B3B] mb-1.5">
                       Category *
                     </label>
                     <select
-                      value={editingProject.category}
+                      value={projectForm.category}
                       onChange={(e) =>
-                        setEditingProject({
-                          ...editingProject,
+                        setProjectForm({
+                          ...projectForm,
                           category: e.target.value as ServiceCategory,
                         })
                       }
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm bg-white"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm bg-white focus:outline-none focus:border-[#168BFF]"
                     >
                       {SERVICE_CATEGORIES.map((c) => (
                         <option key={c} value={c}>
@@ -1087,1378 +1624,1118 @@ export const AdminDashboardPage: React.FC = () => {
                       ))}
                     </select>
                   </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div>
-                    <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                      Slug
+                    <label className="block text-xs font-semibold text-[#071B3B] mb-1.5">
+                      Platform &amp; Tech Stack
                     </label>
                     <input
                       type="text"
-                      value={editingProject.slug}
-                      onChange={(e) =>
-                        setEditingProject({ ...editingProject, slug: e.target.value })
-                      }
-                      placeholder="auto-generated-from-title"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                      Client Industry
-                    </label>
-                    <input
-                      type="text"
-                      value={editingProject.clientIndustry}
-                      onChange={(e) =>
-                        setEditingProject({
-                          ...editingProject,
-                          clientIndustry: e.target.value,
-                        })
-                      }
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                      Display Order
-                    </label>
-                    <input
-                      type="number"
-                      value={editingProject.displayOrder}
-                      onChange={(e) =>
-                        setEditingProject({
-                          ...editingProject,
-                          displayOrder: Number(e.target.value) || 1,
-                        })
-                      }
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm font-mono"
+                      value={toolsInput}
+                      onChange={(e) => setToolsInput(e.target.value)}
+                      placeholder="e.g. React, TypeScript, Tailwind CSS"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm focus:outline-none focus:border-[#168BFF]"
                     />
                   </div>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                    Short Description *
-                  </label>
-                  <textarea
-                    rows={2}
-                    required
-                    value={editingProject.shortDescription}
-                    onChange={(e) =>
-                      setEditingProject({
-                        ...editingProject,
-                        shortDescription: e.target.value,
-                      })
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                      Thumbnail Image URL *
+                {/* Drag & Drop Website Screenshot / Preview Image Upload Zone */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <label className="block text-xs font-semibold text-[#071B3B]">
+                      Website Screenshot / Preview Image *
                     </label>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        required
-                        value={editingProject.thumbnailUrl}
-                        onChange={(e) =>
-                          setEditingProject({
-                            ...editingProject,
-                            thumbnailUrl: e.target.value,
-                          })
-                        }
-                        placeholder="/uploads/... or /src/assets/images/..."
-                        className="flex-1 px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm font-mono"
-                      />
-                      <label className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl border border-[#E8EDF4] text-xs font-semibold text-[#071B3B] hover:border-[#168BFF] cursor-pointer shrink-0">
-                        <Upload className="w-3.5 h-3.5" />
-                        Upload
+                    <button
+                      type="button"
+                      onClick={() => setShowManualImageUrl((prev) => !prev)}
+                      className="text-xs font-semibold text-[#168BFF] hover:underline"
+                    >
+                      {showManualImageUrl ? 'Hide image URL input' : 'Or paste image URL'}
+                    </button>
+                  </div>
+
+                  {projectForm.thumbnailUrl ? (
+                    <div className="rounded-2xl border border-[#E8EDF4] p-4 bg-[#E8EDF4]/20 flex flex-col sm:flex-row items-center gap-4">
+                      <div className="w-full sm:w-44 aspect-[16/10] rounded-xl overflow-hidden bg-[#071B3B] border border-[#E8EDF4] shrink-0">
+                        <SafeImage
+                          src={projectForm.thumbnailUrl}
+                          alt="Uploaded project preview"
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                      <div className="flex-1 min-w-0 space-y-2 text-center sm:text-left">
+                        <p className="text-xs font-semibold text-[#071B3B] truncate">
+                          {projectForm.thumbnailUrl}
+                        </p>
+                        <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5">
+                          <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#E8EDF4] bg-white text-xs font-semibold text-[#071B3B] hover:border-[#168BFF] cursor-pointer">
+                            <Upload className="w-3.5 h-3.5" />
+                            {uploadingProjectImage ? 'Uploading...' : 'Replace Image'}
+                            <input
+                              type="file"
+                              className="sr-only"
+                              accept="image/png,image/jpeg,image/webp,image/gif"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                if (f) uploadProjectFile(f, 'thumbnail');
+                              }}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setProjectForm({ ...projectForm, thumbnailUrl: '' })
+                            }
+                            className="px-3 py-2 rounded-xl text-xs font-semibold text-red-600 hover:bg-red-50"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setDragActive(true);
+                      }}
+                      onDragLeave={() => setDragActive(false)}
+                      onDrop={handleDropProjectImage}
+                      className={`rounded-2xl border-2 border-dashed p-8 text-center transition-colors ${
+                        dragActive
+                          ? 'border-[#168BFF] bg-[#DCEEFF]/30'
+                          : 'border-[#E8EDF4] hover:border-[#168BFF]/60 bg-[#E8EDF4]/15'
+                      }`}
+                    >
+                      <label className="cursor-pointer flex flex-col items-center justify-center gap-2">
+                        <div className="w-11 h-11 rounded-xl bg-[#DCEEFF]/70 text-[#168BFF] flex items-center justify-center">
+                          <Upload className="w-5 h-5" />
+                        </div>
+                        <p className="text-sm font-semibold text-[#071B3B]">
+                          {uploadingProjectImage
+                            ? 'Uploading image...'
+                            : 'Click to upload website image or drag & drop'}
+                        </p>
+                        <p className="text-xs text-[#111827]/60">
+                          PNG, JPG, WEBP, or GIF up to 8 MB
+                        </p>
                         <input
                           type="file"
                           className="sr-only"
-                          accept="image/*"
-                          onChange={(e) => handleProjectImageUpload(e, 'thumbnail')}
+                          accept="image/png,image/jpeg,image/webp,image/gif"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) uploadProjectFile(f, 'thumbnail');
+                          }}
                         />
                       </label>
                     </div>
-                  </div>
+                  )}
 
+                  {showManualImageUrl && (
+                    <input
+                      type="text"
+                      value={projectForm.thumbnailUrl}
+                      onChange={(e) =>
+                        setProjectForm({ ...projectForm, thumbnailUrl: e.target.value })
+                      }
+                      placeholder="/uploads/... or https://..."
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-xs font-mono"
+                    />
+                  )}
+                </div>
+
+                {/* Tagline / Key Highlight */}
+                <div>
+                  <label className="block text-xs font-semibold text-[#071B3B] mb-1.5">
+                    Tagline / Key Highlight *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={projectForm.shortDescription}
+                    onChange={(e) =>
+                      setProjectForm({
+                        ...projectForm,
+                        shortDescription: e.target.value,
+                      })
+                    }
+                    placeholder="e.g. Responsive web application with automated lead capture and analytics"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm focus:outline-none focus:border-[#168BFF]"
+                  />
+                </div>
+
+                {/* Description */}
+                <div>
+                  <label className="block text-xs font-semibold text-[#071B3B] mb-1.5">
+                    Description
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={projectForm.overview}
+                    onChange={(e) =>
+                      setProjectForm({ ...projectForm, overview: e.target.value })
+                    }
+                    placeholder="Describe the website purpose, workflow, design approach, and deliverables..."
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm focus:outline-none focus:border-[#168BFF]"
+                  />
+                </div>
+
+                {/* Live URL + Video Attachment */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-semibold text-[#071B3B] mb-1">
+                    <label className="block text-xs font-semibold text-[#071B3B] mb-1.5">
                       Live Project URL (Optional)
                     </label>
                     <input
                       type="url"
-                      value={editingProject.liveUrl}
+                      value={projectForm.liveUrl}
                       onChange={(e) =>
-                        setEditingProject({ ...editingProject, liveUrl: e.target.value })
+                        setProjectForm({ ...projectForm, liveUrl: e.target.value })
                       }
                       placeholder="https://..."
                       className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
                     />
                   </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                      Screenshots (one URL per line)
+                    <label className="block text-xs font-semibold text-[#071B3B] mb-1.5">
+                      Video Walkthrough URL or MP4 Upload (Optional)
                     </label>
-                    <textarea
-                      rows={3}
-                      value={screenshotsInput}
-                      onChange={(e) => setScreenshotsInput(e.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-xs font-mono"
-                    />
-                    <label className="inline-flex items-center gap-1.5 mt-1.5 text-xs font-semibold text-[#168BFF] cursor-pointer">
-                      <Upload className="w-3.5 h-3.5" />
-                      Upload &amp; append screenshot
-                      <input
-                        type="file"
-                        className="sr-only"
-                        accept="image/*"
-                        onChange={(e) => handleProjectImageUpload(e, 'screenshot')}
-                      />
-                    </label>
-                  </div>
-
-                  <div className="space-y-3">
-                    <div>
-                      <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                        Video URL (Optional MP4/WebM or link)
-                      </label>
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={editingProject.videoUrl}
-                          onChange={(e) =>
-                            setEditingProject({
-                              ...editingProject,
-                              videoUrl: e.target.value,
-                            })
-                          }
-                          className="flex-1 px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
-                        />
-                        <label className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl border border-[#E8EDF4] text-xs font-semibold text-[#071B3B] cursor-pointer shrink-0">
-                          <Upload className="w-3.5 h-3.5" />
-                          Video
-                          <input
-                            type="file"
-                            className="sr-only"
-                            accept="video/mp4,video/webm"
-                            onChange={(e) => handleProjectImageUpload(e, 'video')}
-                          />
-                        </label>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                        Technologies &amp; Tools (comma-separated)
-                      </label>
+                    <div className="flex gap-2">
                       <input
                         type="text"
-                        value={toolsInput}
-                        onChange={(e) => setToolsInput(e.target.value)}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
+                        value={projectForm.videoUrl}
+                        onChange={(e) =>
+                          setProjectForm({ ...projectForm, videoUrl: e.target.value })
+                        }
+                        placeholder="https://... or upload MP4"
+                        className="flex-1 px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
                       />
+                      <label className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl border border-[#E8EDF4] text-xs font-semibold text-[#071B3B] hover:border-[#168BFF] cursor-pointer shrink-0">
+                        <Upload className="w-3.5 h-3.5" />
+                        MP4
+                        <input
+                          type="file"
+                          className="sr-only"
+                          accept="video/mp4,video/webm"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) uploadProjectFile(f, 'video');
+                          }}
+                        />
+                      </label>
                     </div>
                   </div>
                 </div>
 
-                {/* Case Study Fields */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-[#E8EDF4]">
-                  <div>
-                    <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                      Overview
-                    </label>
-                    <textarea
-                      rows={3}
-                      value={editingProject.overview}
-                      onChange={(e) =>
-                        setEditingProject({ ...editingProject, overview: e.target.value })
-                      }
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
-                    />
+                {/* Case Study Details */}
+                <details className="rounded-xl border border-[#E8EDF4] p-4 bg-[#E8EDF4]/15">
+                  <summary className="text-xs font-semibold text-[#071B3B] cursor-pointer select-none">
+                    Optional Case Study Breakdown (Challenge, Solution, Outcome, Extra
+                    Screenshots)
+                  </summary>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#071B3B] mb-1">
+                        Client Challenge
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={projectForm.challenge}
+                        onChange={(e) =>
+                          setProjectForm({ ...projectForm, challenge: e.target.value })
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-[#E8EDF4] text-xs bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#071B3B] mb-1">
+                        SOLMONIX Solution
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={projectForm.solution}
+                        onChange={(e) =>
+                          setProjectForm({ ...projectForm, solution: e.target.value })
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-[#E8EDF4] text-xs bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#071B3B] mb-1">
+                        Final Outcome
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={projectForm.outcome}
+                        onChange={(e) =>
+                          setProjectForm({ ...projectForm, outcome: e.target.value })
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-[#E8EDF4] text-xs bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#071B3B] mb-1">
+                        Additional Screenshots (one URL per line)
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={screenshotsInput}
+                        onChange={(e) => setScreenshotsInput(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-[#E8EDF4] text-xs font-mono bg-white"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                      Project Challenge
-                    </label>
-                    <textarea
-                      rows={3}
-                      value={editingProject.challenge}
-                      onChange={(e) =>
-                        setEditingProject({ ...editingProject, challenge: e.target.value })
-                      }
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                      SOLMONIX Solution
-                    </label>
-                    <textarea
-                      rows={3}
-                      value={editingProject.solution}
-                      onChange={(e) =>
-                        setEditingProject({ ...editingProject, solution: e.target.value })
-                      }
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                      Final Outcome
-                    </label>
-                    <textarea
-                      rows={3}
-                      value={editingProject.outcome}
-                      onChange={(e) =>
-                        setEditingProject({ ...editingProject, outcome: e.target.value })
-                      }
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
-                    />
-                  </div>
-                </div>
+                </details>
 
-                <div className="flex flex-wrap items-center gap-6 pt-2">
-                  <label className="inline-flex items-center gap-2 text-sm text-[#071B3B]">
+                <div className="flex flex-wrap items-center gap-6">
+                  <label className="inline-flex items-center gap-2 text-xs sm:text-sm text-[#071B3B]">
                     <input
                       type="checkbox"
-                      checked={editingProject.published}
+                      checked={projectForm.published}
                       onChange={(e) =>
-                        setEditingProject({
-                          ...editingProject,
-                          published: e.target.checked,
-                        })
+                        setProjectForm({ ...projectForm, published: e.target.checked })
                       }
                     />
-                    Published on live portfolio
+                    Publish on live portfolio
                   </label>
-                  <label className="inline-flex items-center gap-2 text-sm text-[#071B3B]">
+                  <label className="inline-flex items-center gap-2 text-xs sm:text-sm text-[#071B3B]">
                     <input
                       type="checkbox"
-                      checked={editingProject.featured}
+                      checked={projectForm.featured}
                       onChange={(e) =>
-                        setEditingProject({
-                          ...editingProject,
-                          featured: e.target.checked,
-                        })
+                        setProjectForm({ ...projectForm, featured: e.target.checked })
                       }
                     />
-                    Featured on Homepage
+                    Feature on Homepage
                   </label>
-                  <label className="inline-flex items-center gap-2 text-sm text-[#071B3B]">
+                  <label className="inline-flex items-center gap-2 text-xs sm:text-sm text-[#071B3B]">
                     <input
                       type="checkbox"
-                      checked={editingProject.isDemo}
+                      checked={projectForm.isDemo}
                       onChange={(e) =>
-                        setEditingProject({
-                          ...editingProject,
-                          isDemo: e.target.checked,
-                        })
+                        setProjectForm({ ...projectForm, isDemo: e.target.checked })
                       }
                     />
-                    Identify as Demonstration Case Study
+                    Mark as Demo Case Study
                   </label>
                 </div>
 
                 <div className="pt-2">
                   <button
                     type="submit"
-                    disabled={savingProject}
-                    className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[#071B3B] text-white text-sm font-semibold hover:bg-[#168BFF] transition-colors"
+                    disabled={savingProject || uploadingProjectImage}
+                    className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#168BFF] text-white text-sm font-semibold hover:bg-[#071B3B] disabled:opacity-60 transition-colors"
                   >
                     <Save className="w-4 h-4" />
-                    {savingProject ? 'Saving...' : 'Save Project'}
+                    {savingProject
+                      ? 'Saving Project...'
+                      : projectForm.id
+                        ? 'Save Project Changes'
+                        : 'Publish Project to Portfolio'}
                   </button>
                 </div>
               </form>
             )}
 
-            {/* Projects Table */}
-            <div className="rounded-2xl bg-white border border-[#E8EDF4] overflow-hidden">
-              {projectsList.length === 0 ? (
-                <div className="p-10 text-center text-sm text-[#111827]/65">
-                  No projects stored in Firestore yet. Click &ldquo;Initialize Default
-                  Content in Firestore&rdquo; or &ldquo;Add Project&rdquo; above.
+            {/* ============================================================== */}
+            {/* TAB 4: MEDIA LIBRARY */}
+            {/* ============================================================== */}
+            {activeTab === 'media' && (
+              <div className="space-y-6">
+                <div className="rounded-2xl bg-[#E8EDF4]/25 border border-[#E8EDF4] p-5 grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
+                  <div className="md:col-span-4">
+                    <label className="block text-xs font-semibold text-[#071B3B] mb-1">
+                      Asset Title
+                    </label>
+                    <input
+                      type="text"
+                      value={mediaTitle}
+                      onChange={(e) => setMediaTitle(e.target.value)}
+                      placeholder="e.g., Fintech Dashboard Hero"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm bg-white"
+                    />
+                  </div>
+                  <div className="md:col-span-4">
+                    <label className="block text-xs font-semibold text-[#071B3B] mb-1">
+                      Media Category
+                    </label>
+                    <select
+                      value={mediaCategory}
+                      onChange={(e) =>
+                        setMediaCategory(e.target.value as MediaCategory)
+                      }
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm bg-white"
+                    >
+                      {MEDIA_CATEGORIES.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="md:col-span-4">
+                    <label className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#168BFF] text-white text-sm font-semibold hover:bg-[#071B3B] transition-colors cursor-pointer">
+                      <Upload className="w-4 h-4" />
+                      {mediaUploading ? 'Uploading...' : 'Upload Media File'}
+                      <input
+                        type="file"
+                        onChange={handleMediaFileUpload}
+                        disabled={mediaUploading}
+                        className="sr-only"
+                        accept="image/*,video/mp4,video/webm,.pdf"
+                      />
+                    </label>
+                  </div>
                 </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-sm">
-                    <thead className="bg-[#E8EDF4]/45 border-b border-[#E8EDF4] text-xs text-[#111827]/70">
-                      <tr>
-                        <th className="px-5 py-3.5 font-semibold">Project</th>
-                        <th className="px-5 py-3.5 font-semibold">Category</th>
-                        <th className="px-5 py-3.5 font-semibold">Status</th>
-                        <th className="px-5 py-3.5 font-semibold text-right">
-                          Actions
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#E8EDF4]">
-                      {projectsList.map((proj) => (
-                        <tr key={proj.id} className="hover:bg-[#E8EDF4]/20">
-                          <td className="px-5 py-4">
-                            <div className="flex items-center gap-3">
-                              <div className="w-12 h-9 rounded-lg overflow-hidden bg-[#071B3B] shrink-0">
-                                <SafeImage
-                                  src={proj.thumbnailUrl}
-                                  alt={proj.title}
-                                  className="w-full h-full object-cover"
-                                />
-                              </div>
-                              <div>
-                                <p className="font-semibold text-[#071B3B]">
-                                  {proj.title}
-                                </p>
-                                <p className="text-xs text-[#111827]/55">
-                                  {proj.isDemo ? 'Demo' : 'Client Project'}
-                                  {proj.featured ? ' · Featured' : ''}
-                                </p>
-                              </div>
-                            </div>
-                          </td>
-                          <td className="px-5 py-4 text-[#111827]/75">
-                            {proj.category}
-                          </td>
-                          <td className="px-5 py-4">
-                            <span
-                              className={`text-xs font-semibold ${
-                                proj.published ? 'text-[#168BFF]' : 'text-[#111827]/50'
-                              }`}
-                            >
-                              {proj.published ? 'Published' : 'Draft'}
-                            </span>
-                          </td>
-                          <td className="px-5 py-4 text-right space-x-2 whitespace-nowrap">
+
+                <div className="flex flex-wrap gap-1.5 p-1.5 rounded-xl bg-[#E8EDF4]/40 border border-[#E8EDF4] w-fit">
+                  {(['All', ...MEDIA_CATEGORIES] as const).map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setMediaFilter(cat)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
+                        mediaFilter === cat
+                          ? 'bg-[#071B3B] text-white'
+                          : 'text-[#111827]/70 hover:text-[#071B3B]'
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+
+                {filteredMedia.length === 0 ? (
+                  <div className="rounded-2xl border-2 border-dashed border-[#E8EDF4] p-10 text-center text-sm text-[#111827]/60">
+                    No uploaded media assets in this category yet. Upload images,
+                    logos, screenshots, or videos above.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                    {filteredMedia.map((item) => (
+                      <div
+                        key={item.id}
+                        className="rounded-2xl bg-white border border-[#E8EDF4] overflow-hidden flex flex-col justify-between"
+                      >
+                        <div className="aspect-[16/10] bg-[#071B3B] overflow-hidden">
+                          {item.mimeType.startsWith('video/') ? (
+                            <video
+                              src={item.url}
+                              controls
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <SafeImage
+                              src={item.url}
+                              alt={item.title}
+                              className="w-full h-full object-cover"
+                            />
+                          )}
+                        </div>
+                        <div className="p-4 space-y-2">
+                          <p className="text-xs text-[#168BFF] font-semibold">
+                            {item.category}
+                          </p>
+                          <p className="text-sm font-bold text-[#071B3B] truncate">
+                            {item.title}
+                          </p>
+                          <div className="flex items-center justify-between pt-2 border-t border-[#E8EDF4]">
                             <button
                               type="button"
-                              onClick={() => handleToggleProjectPublish(proj)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E8EDF4] text-xs font-medium text-[#071B3B] hover:border-[#168BFF]"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(item.url);
+                                setCopiedUrl(item.id);
+                                setTimeout(() => setCopiedUrl(''), 1500);
+                              }}
+                              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#071B3B] hover:text-[#168BFF]"
                             >
-                              {proj.published ? (
-                                <>
-                                  <EyeOff className="w-3.5 h-3.5" />
-                                  Unpublish
-                                </>
-                              ) : (
-                                <>
-                                  <Eye className="w-3.5 h-3.5" />
-                                  Publish
-                                </>
-                              )}
+                              <Copy className="w-3.5 h-3.5" />
+                              {copiedUrl === item.id ? 'Copied URL' : 'Copy URL'}
                             </button>
                             <button
                               type="button"
-                              onClick={() => openEditProject(proj)}
-                              className="px-2.5 py-1.5 rounded-lg border border-[#E8EDF4] text-xs font-medium text-[#071B3B] hover:border-[#168BFF]"
+                              onClick={() => handleDeleteMedia(item)}
+                              className="text-xs font-semibold text-red-600 hover:underline"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* ============================================================== */}
+            {/* TAB 5: WEBSITE CONTENT MANAGEMENT */}
+            {/* ============================================================== */}
+            {activeTab === 'content' && (
+              <div className="space-y-6">
+                <div className="flex flex-wrap gap-1.5 p-1.5 rounded-xl bg-[#E8EDF4]/40 border border-[#E8EDF4] w-fit">
+                  {(
+                    [
+                      { id: 'home', label: 'Homepage & Stats' },
+                      { id: 'about', label: 'About & Portrait' },
+                      { id: 'services', label: 'Services' },
+                      { id: 'testimonials', label: 'Testimonials' },
+                      { id: 'contact', label: 'Contact Info' },
+                    ] as const
+                  ).map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setContentSubTab(t.id)}
+                      className={`px-3.5 py-2 rounded-lg text-xs font-semibold ${
+                        contentSubTab === t.id
+                          ? 'bg-[#071B3B] text-white'
+                          : 'text-[#111827]/70 hover:text-[#071B3B]'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+
+                {contentSubTab === 'home' && (
+                  <div className="space-y-5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-xs font-semibold text-[#071B3B] mb-1">
+                          Hero Introductory Label
+                        </label>
+                        <input
+                          type="text"
+                          value={settingsDraft.heroLabel}
+                          onChange={(e) =>
+                            setSettingsDraft({
+                              ...settingsDraft,
+                              heroLabel: e.target.value,
+                            })
+                          }
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-[#071B3B] mb-1">
+                          Availability Indicator Text
+                        </label>
+                        <input
+                          type="text"
+                          value={settingsDraft.availabilityText}
+                          onChange={(e) =>
+                            setSettingsDraft({
+                              ...settingsDraft,
+                              availabilityText: e.target.value,
+                            })
+                          }
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-[#071B3B] mb-1">
+                        Hero Main Headline
+                      </label>
+                      <input
+                        type="text"
+                        value={settingsDraft.heroHeadline}
+                        onChange={(e) =>
+                          setSettingsDraft({
+                            ...settingsDraft,
+                            heroHeadline: e.target.value,
+                          })
+                        }
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-[#071B3B] mb-1">
+                        Hero Supporting Text
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={settingsDraft.heroSubheadline}
+                        onChange={(e) =>
+                          setSettingsDraft({
+                            ...settingsDraft,
+                            heroSubheadline: e.target.value,
+                          })
+                        }
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-[#E8EDF4]">
+                      {settingsDraft.stats.map((stat, idx) => (
+                        <div
+                          key={idx}
+                          className="p-4 rounded-xl border border-[#E8EDF4] space-y-2.5"
+                        >
+                          <div className="grid grid-cols-2 gap-2.5">
+                            <input
+                              type="text"
+                              value={stat.value}
+                              onChange={(e) => {
+                                const next = [...settingsDraft.stats];
+                                next[idx] = { ...stat, value: e.target.value };
+                                setSettingsDraft({ ...settingsDraft, stats: next });
+                              }}
+                              className="px-3 py-2 rounded-lg border border-[#E8EDF4] text-sm font-mono font-bold"
+                            />
+                            <input
+                              type="text"
+                              value={stat.label}
+                              onChange={(e) => {
+                                const next = [...settingsDraft.stats];
+                                next[idx] = { ...stat, label: e.target.value };
+                                setSettingsDraft({ ...settingsDraft, stats: next });
+                              }}
+                              className="px-3 py-2 rounded-lg border border-[#E8EDF4] text-sm"
+                            />
+                          </div>
+                          <input
+                            type="text"
+                            value={stat.context}
+                            onChange={(e) => {
+                              const next = [...settingsDraft.stats];
+                              next[idx] = { ...stat, context: e.target.value };
+                              setSettingsDraft({ ...settingsDraft, stats: next });
+                            }}
+                            className="w-full px-3 py-2 rounded-lg border border-[#E8EDF4] text-xs"
+                          />
+                        </div>
+                      ))}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleSaveSiteSettings}
+                      disabled={savingSettings}
+                      className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[#071B3B] text-white text-sm font-semibold hover:bg-[#168BFF] transition-colors"
+                    >
+                      <Save className="w-4 h-4" />
+                      {savingSettings ? 'Saving...' : 'Save Live Website Changes'}
+                    </button>
+                  </div>
+                )}
+
+                {contentSubTab === 'about' && (
+                  <div className="space-y-5">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#071B3B] mb-1">
+                        About Headline
+                      </label>
+                      <input
+                        type="text"
+                        value={settingsDraft.aboutHeadline}
+                        onChange={(e) =>
+                          setSettingsDraft({
+                            ...settingsDraft,
+                            aboutHeadline: e.target.value,
+                          })
+                        }
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#071B3B] mb-1">
+                        Professional Bio
+                      </label>
+                      <textarea
+                        rows={4}
+                        value={settingsDraft.aboutBio}
+                        onChange={(e) =>
+                          setSettingsDraft({
+                            ...settingsDraft,
+                            aboutBio: e.target.value,
+                          })
+                        }
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-xs font-semibold text-[#071B3B] mb-1">
+                          Creative Philosophy
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={settingsDraft.aboutPhilosophy}
+                          onChange={(e) =>
+                            setSettingsDraft({
+                              ...settingsDraft,
+                              aboutPhilosophy: e.target.value,
+                            })
+                          }
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-[#071B3B] mb-1">
+                          Problem-Solving Approach
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={settingsDraft.aboutApproach}
+                          onChange={(e) =>
+                            setSettingsDraft({
+                              ...settingsDraft,
+                              aboutApproach: e.target.value,
+                            })
+                          }
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#071B3B] mb-1">
+                        Founder Portrait URL
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={settingsDraft.founderPortraitUrl}
+                          onChange={(e) =>
+                            setSettingsDraft({
+                              ...settingsDraft,
+                              founderPortraitUrl: e.target.value,
+                            })
+                          }
+                          className="flex-1 px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm font-mono"
+                        />
+                        <label className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-[#E8EDF4] text-xs font-semibold cursor-pointer hover:border-[#168BFF]">
+                          <Upload className="w-3.5 h-3.5" />
+                          Upload Portrait
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="sr-only"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              if (!file) return;
+                              try {
+                                const up = await uploadFileToServer(file);
+                                setSettingsDraft({
+                                  ...settingsDraft,
+                                  founderPortraitUrl: up.url,
+                                });
+                                setBannerMessage({
+                                  type: 'success',
+                                  text: 'Portrait uploaded. Click Save About Page to apply.',
+                                });
+                              } catch (err) {
+                                setBannerMessage({
+                                  type: 'error',
+                                  text:
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Portrait upload failed.',
+                                });
+                              }
+                            }}
+                          />
+                        </label>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleSaveSiteSettings}
+                      disabled={savingSettings}
+                      className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[#071B3B] text-white text-sm font-semibold hover:bg-[#168BFF] transition-colors"
+                    >
+                      <Save className="w-4 h-4" />
+                      {savingSettings ? 'Saving...' : 'Save About Page'}
+                    </button>
+                  </div>
+                )}
+
+                {contentSubTab === 'services' && (
+                  <div className="space-y-5">
+                    {settingsDraft.services.map((svc, idx) => (
+                      <div
+                        key={svc.id}
+                        className="p-4 rounded-xl border border-[#E8EDF4] space-y-2.5"
+                      >
+                        <p className="text-sm font-bold text-[#071B3B]">
+                          {idx + 1}. {svc.title}
+                        </p>
+                        <input
+                          type="text"
+                          value={svc.shortDesc}
+                          onChange={(e) => {
+                            const next = [...settingsDraft.services];
+                            next[idx] = { ...svc, shortDesc: e.target.value };
+                            setSettingsDraft({ ...settingsDraft, services: next });
+                          }}
+                          className="w-full px-3.5 py-2 rounded-lg border border-[#E8EDF4] text-sm"
+                        />
+                        <textarea
+                          rows={2}
+                          value={svc.fullDesc}
+                          onChange={(e) => {
+                            const next = [...settingsDraft.services];
+                            next[idx] = { ...svc, fullDesc: e.target.value };
+                            setSettingsDraft({ ...settingsDraft, services: next });
+                          }}
+                          className="w-full px-3.5 py-2 rounded-lg border border-[#E8EDF4] text-sm"
+                        />
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={handleSaveSiteSettings}
+                      disabled={savingSettings}
+                      className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[#071B3B] text-white text-sm font-semibold hover:bg-[#168BFF] transition-colors"
+                    >
+                      <Save className="w-4 h-4" />
+                      {savingSettings ? 'Saving...' : 'Save Services'}
+                    </button>
+                  </div>
+                )}
+
+                {contentSubTab === 'testimonials' && (
+                  <div className="space-y-5">
+                    <div className="flex items-center justify-between">
+                      <p className="text-sm text-[#111827]/75">
+                        Replace placeholders with verified client reviews.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditingTestimonial({
+                            clientName: '',
+                            role: '',
+                            company: '',
+                            quote: '',
+                            projectType: 'Website Development',
+                            isPlaceholder: false,
+                            published: true,
+                            displayOrder: testimonialsList.length + 1,
+                          })
+                        }
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#168BFF] text-white text-xs font-semibold"
+                      >
+                        <Plus className="w-4 h-4" />
+                        Add Testimonial
+                      </button>
+                    </div>
+
+                    {editingTestimonial && (
+                      <form
+                        onSubmit={handleSaveTestimonial}
+                        className="rounded-xl border border-[#168BFF]/40 p-5 space-y-4 bg-[#E8EDF4]/15"
+                      >
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                          <input
+                            type="text"
+                            required
+                            placeholder="Client Name *"
+                            value={editingTestimonial.clientName}
+                            onChange={(e) =>
+                              setEditingTestimonial({
+                                ...editingTestimonial,
+                                clientName: e.target.value,
+                              })
+                            }
+                            className="px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm bg-white"
+                          />
+                          <input
+                            type="text"
+                            required
+                            placeholder="Role *"
+                            value={editingTestimonial.role}
+                            onChange={(e) =>
+                              setEditingTestimonial({
+                                ...editingTestimonial,
+                                role: e.target.value,
+                              })
+                            }
+                            className="px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm bg-white"
+                          />
+                          <input
+                            type="text"
+                            required
+                            placeholder="Company *"
+                            value={editingTestimonial.company}
+                            onChange={(e) =>
+                              setEditingTestimonial({
+                                ...editingTestimonial,
+                                company: e.target.value,
+                              })
+                            }
+                            className="px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm bg-white"
+                          />
+                        </div>
+                        <textarea
+                          rows={3}
+                          required
+                          placeholder="Client testimonial quote *"
+                          value={editingTestimonial.quote}
+                          onChange={(e) =>
+                            setEditingTestimonial({
+                              ...editingTestimonial,
+                              quote: e.target.value,
+                            })
+                          }
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm bg-white"
+                        />
+                        <div className="flex items-center gap-4">
+                          <button
+                            type="submit"
+                            className="px-5 py-2 rounded-xl bg-[#071B3B] text-white text-xs font-semibold"
+                          >
+                            Save Testimonial
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingTestimonial(null)}
+                            className="text-xs font-semibold text-[#111827]/60"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                      {testimonialsList.map((t) => (
+                        <div
+                          key={t.id}
+                          className="rounded-xl border border-[#E8EDF4] p-5 flex flex-col justify-between space-y-4"
+                        >
+                          <div>
+                            <p className="text-xs font-semibold text-[#168BFF] mb-2">
+                              {t.isPlaceholder ? 'Editable Placeholder' : 'Verified Client'}
+                            </p>
+                            <p className="text-sm text-[#111827]/80 mb-3">
+                              &ldquo;{t.quote}&rdquo;
+                            </p>
+                            <p className="text-sm font-bold text-[#071B3B]">
+                              {t.clientName}
+                            </p>
+                            <p className="text-xs text-[#111827]/60">
+                              {t.role} · {t.company}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-3 pt-3 border-t border-[#E8EDF4]">
+                            <button
+                              type="button"
+                              onClick={() => setEditingTestimonial({ ...t })}
+                              className="text-xs font-semibold text-[#071B3B] hover:text-[#168BFF]"
                             >
                               Edit
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleDeleteProject(proj)}
-                              className="inline-flex items-center px-2.5 py-1.5 rounded-lg border border-red-200 text-xs font-medium text-red-600 hover:bg-red-50"
-                              aria-label={`Delete ${proj.title}`}
+                              onClick={() => handleDeleteTestimonial(t)}
+                              className="text-xs font-semibold text-red-600"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              Delete
                             </button>
-                          </td>
-                        </tr>
+                          </div>
+                        </div>
                       ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
+                    </div>
+                  </div>
+                )}
 
-        {/* TAB 3: CLIENT INQUIRIES */}
-        {activeTab === 'inquiries' && (
-          <div className="space-y-6">
-            <div className="flex flex-wrap items-center gap-2 p-1.5 rounded-xl bg-white border border-[#E8EDF4] w-fit">
-              {(['All', ...INQUIRY_STATUSES] as const).map((status) => (
-                <button
-                  key={status}
-                  type="button"
-                  onClick={() => setInquiryFilter(status)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                    inquiryFilter === status
-                      ? 'bg-[#071B3B] text-white'
-                      : 'text-[#111827]/70 hover:text-[#071B3B]'
-                  }`}
-                >
-                  {status}
-                </button>
-              ))}
-            </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-              {/* List */}
-              <div className="lg:col-span-6 rounded-2xl bg-white border border-[#E8EDF4] divide-y divide-[#E8EDF4]">
-                {filteredInquiries.length === 0 ? (
-                  <p className="p-8 text-center text-sm text-[#111827]/60">
-                    No inquiries match this filter.
-                  </p>
-                ) : (
-                  filteredInquiries.map((inq) => (
-                    <button
-                      key={inq.id}
-                      type="button"
-                      onClick={() => openInquiryDetail(inq)}
-                      className={`w-full text-left p-5 transition-colors ${
-                        selectedInquiry?.id === inq.id
-                          ? 'bg-[#DCEEFF]/40'
-                          : 'hover:bg-[#E8EDF4]/30'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2 mb-1">
-                        <span className="text-sm font-bold text-[#071B3B]">
-                          {inq.fullName}
-                        </span>
-                        <span className="text-xs font-semibold text-[#168BFF]">
-                          {inq.status}
-                        </span>
+                {contentSubTab === 'contact' && (
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-xs font-semibold text-[#071B3B] mb-1">
+                          Contact Email
+                        </label>
+                        <input
+                          type="email"
+                          value={settingsDraft.contactEmail}
+                          onChange={(e) =>
+                            setSettingsDraft({
+                              ...settingsDraft,
+                              contactEmail: e.target.value,
+                            })
+                          }
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
+                        />
                       </div>
-                      <p className="text-xs text-[#111827]/75">
-                        {inq.serviceRequired} · {inq.budget} · {inq.timeline}
-                      </p>
-                      <p className="text-xs text-[#111827]/55 mt-1 truncate">
-                        {inq.description}
-                      </p>
+                      <div>
+                        <label className="block text-xs font-semibold text-[#071B3B] mb-1">
+                          WhatsApp Number
+                        </label>
+                        <input
+                          type="text"
+                          value={settingsDraft.whatsappNumber}
+                          onChange={(e) =>
+                            setSettingsDraft({
+                              ...settingsDraft,
+                              whatsappNumber: e.target.value,
+                            })
+                          }
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-[#071B3B] mb-1">
+                          Primary Telephone
+                        </label>
+                        <input
+                          type="text"
+                          value={settingsDraft.primaryPhone}
+                          onChange={(e) =>
+                            setSettingsDraft({
+                              ...settingsDraft,
+                              primaryPhone: e.target.value,
+                            })
+                          }
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-[#071B3B] mb-1">
+                          Alternative Telephone
+                        </label>
+                        <input
+                          type="text"
+                          value={settingsDraft.altPhone}
+                          onChange={(e) =>
+                            setSettingsDraft({
+                              ...settingsDraft,
+                              altPhone: e.target.value,
+                            })
+                          }
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm font-mono"
+                        />
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleSaveSiteSettings}
+                      disabled={savingSettings}
+                      className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[#071B3B] text-white text-sm font-semibold hover:bg-[#168BFF] transition-colors"
+                    >
+                      <Save className="w-4 h-4" />
+                      {savingSettings ? 'Saving...' : 'Save Contact Information'}
                     </button>
-                  ))
+                  </div>
                 )}
               </div>
+            )}
 
-              {/* Detail Panel */}
-              <div className="lg:col-span-6 rounded-2xl bg-white border border-[#E8EDF4] p-6">
-                {!selectedInquiry ? (
-                  <p className="text-sm text-[#111827]/60 py-10 text-center">
-                    Select an inquiry to inspect full details, add private notes, or
-                    contact the client directly.
+            {/* ============================================================== */}
+            {/* TAB 6: CHANGE PASSWORD */}
+            {/* ============================================================== */}
+            {activeTab === 'password' && (
+              <div className="max-w-lg space-y-6">
+                <div>
+                  <h2 className="text-lg font-bold text-[#071B3B]">
+                    Change CMS Access Password
+                  </h2>
+                  <p className="text-xs sm:text-sm text-[#111827]/65 mt-0.5">
+                    Update the password used to unlock SOLMONIX CMS &amp; Admin
+                    Control. Your new password is hashed securely on the server.
                   </p>
-                ) : (
-                  <div className="space-y-5">
-                    <div className="flex items-start justify-between gap-4 pb-4 border-b border-[#E8EDF4]">
-                      <div>
-                        <h2 className="text-lg font-bold text-[#071B3B]">
-                          {selectedInquiry.fullName}
-                        </h2>
-                        <p className="text-xs text-[#111827]/65 mt-0.5">
-                          {selectedInquiry.businessName || 'Independent Client'} ·{' '}
-                          {selectedInquiry.createdAt
-                            ? new Date(selectedInquiry.createdAt).toLocaleString()
-                            : 'Recent'}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteInquiry(selectedInquiry)}
-                        className="p-2 rounded-lg border border-red-200 text-red-600 hover:bg-red-50"
-                        aria-label="Delete inquiry"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
+                </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                      <div className="p-3 rounded-xl bg-[#E8EDF4]/40">
-                        <span className="text-[#111827]/55 block">Email</span>
-                        <span className="font-semibold text-[#071B3B]">
-                          {selectedInquiry.email}
-                        </span>
-                      </div>
-                      <div className="p-3 rounded-xl bg-[#E8EDF4]/40">
-                        <span className="text-[#111827]/55 block">Phone</span>
-                        <span className="font-semibold font-mono text-[#071B3B]">
-                          {selectedInquiry.phone}
-                        </span>
-                      </div>
-                      <div className="p-3 rounded-xl bg-[#E8EDF4]/40">
-                        <span className="text-[#111827]/55 block">Service</span>
-                        <span className="font-semibold text-[#071B3B]">
-                          {selectedInquiry.serviceRequired}
-                        </span>
-                      </div>
-                      <div className="p-3 rounded-xl bg-[#E8EDF4]/40">
-                        <span className="text-[#111827]/55 block">
-                          Budget &amp; Timeline
-                        </span>
-                        <span className="font-semibold text-[#071B3B]">
-                          {selectedInquiry.budget} · {selectedInquiry.timeline}
-                        </span>
+                {cmsEnvManaged ? (
+                  <div className="rounded-xl bg-[#DCEEFF]/45 border border-[#168BFF]/30 p-4 text-xs sm:text-sm text-[#071B3B]">
+                    Your CMS password is currently controlled by the{' '}
+                    <span className="font-mono font-semibold">ADMIN_PASSCODE</span>{' '}
+                    environment secret in Settings → Secrets. Remove or update that
+                    secret to use in-dashboard password changes.
+                  </div>
+                ) : (
+                  <form onSubmit={handleChangePassword} className="space-y-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#071B3B] mb-1.5">
+                        Current Password *
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showCurrentPwd ? 'text' : 'password'}
+                          required
+                          value={currentPwd}
+                          onChange={(e) => setCurrentPwd(e.target.value)}
+                          placeholder="Enter current password"
+                          className="w-full pl-3.5 pr-11 py-2.5 rounded-xl border border-[#E8EDF4] text-sm focus:outline-none focus:border-[#168BFF]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowCurrentPwd((p) => !p)}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-[#111827]/50 hover:text-[#071B3B]"
+                          aria-label="Toggle current password visibility"
+                        >
+                          {showCurrentPwd ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
                       </div>
                     </div>
 
                     <div>
-                      <p className="text-xs font-semibold text-[#071B3B] mb-1">
-                        Project Description
-                      </p>
-                      <p className="text-sm text-[#111827]/80 leading-relaxed bg-[#E8EDF4]/25 p-3.5 rounded-xl border border-[#E8EDF4]">
-                        {selectedInquiry.description}
-                      </p>
-                    </div>
-
-                    {selectedInquiry.attachmentUrl && (
-                      <div className="flex items-center justify-between p-3 rounded-xl border border-[#E8EDF4] text-xs">
-                        <span className="font-medium text-[#071B3B] truncate">
-                          Attachment: {selectedInquiry.attachmentName || 'File'}
-                        </span>
-                        <a
-                          href={selectedInquiry.attachmentUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-[#168BFF] font-semibold hover:underline"
-                        >
-                          Open File
-                          <ExternalLink className="w-3.5 h-3.5" />
-                        </a>
-                      </div>
-                    )}
-
-                    {/* Quick Client Contact Links */}
-                    <div className="flex flex-wrap gap-3">
-                      <a
-                        href={`https://wa.me/${selectedInquiry.phone.replace(/\D/g, '')}?text=${encodeURIComponent(
-                          `Hello ${selectedInquiry.fullName}, thank you for contacting SOLMONIX TECHNOLOGY regarding ${selectedInquiry.serviceRequired}.`
-                        )}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#071B3B] text-white text-xs font-semibold hover:bg-[#168BFF] transition-colors"
-                      >
-                        <MessageSquare className="w-3.5 h-3.5" />
-                        Contact on WhatsApp
-                      </a>
-                      <a
-                        href={`mailto:${selectedInquiry.email}?subject=${encodeURIComponent(
-                          `SOLMONIX TECHNOLOGY — Re: ${selectedInquiry.serviceRequired} Inquiry`
-                        )}`}
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[#E8EDF4] text-[#071B3B] text-xs font-semibold hover:border-[#168BFF]"
-                      >
-                        <Mail className="w-3.5 h-3.5" />
-                        Reply via Email
-                      </a>
-                    </div>
-
-                    {/* Status & Private Notes */}
-                    <div className="pt-4 border-t border-[#E8EDF4] space-y-3">
-                      <div>
-                        <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                          Inquiry Status
-                        </label>
-                        <select
-                          value={inquiryStatusDraft}
-                          onChange={(e) =>
-                            setInquiryStatusDraft(e.target.value as InquiryStatus)
-                          }
-                          className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm bg-white"
-                        >
-                          {INQUIRY_STATUSES.map((s) => (
-                            <option key={s} value={s}>
-                              {s}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                          Private Admin Notes
-                        </label>
-                        <textarea
-                          rows={3}
-                          value={inquiryNotesDraft}
-                          onChange={(e) => setInquiryNotesDraft(e.target.value)}
-                          placeholder="Internal follow-up notes, pricing quotes, call summaries..."
-                          className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
-                        />
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={handleSaveInquiryUpdate}
-                        disabled={savingInquiry}
-                        className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#168BFF] text-white text-xs font-semibold hover:bg-[#071B3B] transition-colors"
-                      >
-                        <Save className="w-3.5 h-3.5" />
-                        {savingInquiry ? 'Saving...' : 'Save Inquiry Update'}
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* TAB 4: MEDIA LIBRARY */}
-        {activeTab === 'media' && (
-          <div className="space-y-6">
-            {/* Upload Bar */}
-            <div className="rounded-2xl bg-white border border-[#E8EDF4] p-6 grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
-              <div className="md:col-span-4">
-                <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                  Asset Title
-                </label>
-                <input
-                  type="text"
-                  value={mediaTitle}
-                  onChange={(e) => setMediaTitle(e.target.value)}
-                  placeholder="e.g., Fintech Dashboard Hero"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
-                />
-              </div>
-
-              <div className="md:col-span-4">
-                <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                  Media Category
-                </label>
-                <select
-                  value={mediaCategory}
-                  onChange={(e) => setMediaCategory(e.target.value as MediaCategory)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm bg-white"
-                >
-                  {MEDIA_CATEGORIES.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="md:col-span-4">
-                <label className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#168BFF] text-white text-sm font-semibold hover:bg-[#071B3B] transition-colors cursor-pointer">
-                  <Upload className="w-4 h-4" />
-                  {mediaUploading ? 'Uploading...' : 'Upload Media File'}
-                  <input
-                    type="file"
-                    onChange={handleMediaFileUpload}
-                    disabled={mediaUploading}
-                    className="sr-only"
-                    accept="image/*,video/mp4,video/webm,.pdf"
-                  />
-                </label>
-              </div>
-            </div>
-
-            {/* Category Filter */}
-            <div className="flex flex-wrap gap-1.5 p-1.5 rounded-xl bg-white border border-[#E8EDF4] w-fit">
-              {(['All', ...MEDIA_CATEGORIES] as const).map((cat) => (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => setMediaFilter(cat)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
-                    mediaFilter === cat
-                      ? 'bg-[#071B3B] text-white'
-                      : 'text-[#111827]/70 hover:text-[#071B3B]'
-                  }`}
-                >
-                  {cat}
-                </button>
-              ))}
-            </div>
-
-            {/* Grid */}
-            {filteredMedia.length === 0 ? (
-              <div className="rounded-2xl bg-white border border-[#E8EDF4] p-10 text-center text-sm text-[#111827]/60">
-                No uploaded media assets in this category yet. Upload images, logos,
-                screenshots, or videos above.
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                {filteredMedia.map((item) => (
-                  <div
-                    key={item.id}
-                    className="rounded-2xl bg-white border border-[#E8EDF4] overflow-hidden flex flex-col justify-between"
-                  >
-                    <div className="aspect-[16/10] bg-[#071B3B] overflow-hidden">
-                      {item.mimeType.startsWith('video/') ? (
-                        <video
-                          src={item.url}
-                          controls
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <SafeImage
-                          src={item.url}
-                          alt={item.title}
-                          className="w-full h-full object-cover"
-                        />
-                      )}
-                    </div>
-                    <div className="p-4 space-y-2">
-                      <p className="text-xs text-[#168BFF] font-semibold">
-                        {item.category}
-                      </p>
-                      <p className="text-sm font-bold text-[#071B3B] truncate">
-                        {item.title}
-                      </p>
-                      <div className="flex items-center justify-between pt-2 border-t border-[#E8EDF4]">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            navigator.clipboard?.writeText(item.url);
-                            setCopiedUrl(item.id);
-                            setTimeout(() => setCopiedUrl(''), 1500);
-                          }}
-                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#071B3B] hover:text-[#168BFF]"
-                        >
-                          <Copy className="w-3.5 h-3.5" />
-                          {copiedUrl === item.id ? 'Copied URL' : 'Copy URL'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteMedia(item)}
-                          className="text-xs font-semibold text-red-600 hover:underline"
-                        >
-                          Delete
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* TAB 5: WEBSITE CONTENT MANAGEMENT */}
-        {activeTab === 'content' && (
-          <div className="space-y-6">
-            <div className="flex flex-wrap gap-1.5 p-1.5 rounded-xl bg-white border border-[#E8EDF4] w-fit">
-              {(
-                [
-                  { id: 'home', label: 'Homepage & Stats' },
-                  { id: 'about', label: 'About & Portrait' },
-                  { id: 'services', label: 'Services' },
-                  { id: 'testimonials', label: 'Testimonials' },
-                  { id: 'contact', label: 'Contact Info' },
-                ] as const
-              ).map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setContentSubTab(t.id)}
-                  className={`px-3.5 py-2 rounded-lg text-xs font-semibold ${
-                    contentSubTab === t.id
-                      ? 'bg-[#071B3B] text-white'
-                      : 'text-[#111827]/70 hover:text-[#071B3B]'
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-
-            {contentSubTab === 'home' && (
-              <div className="rounded-2xl bg-white border border-[#E8EDF4] p-6 sm:p-8 space-y-5">
-                <h2 className="text-lg font-bold text-[#071B3B]">
-                  Homepage Hero, Introduction &amp; Statistics
-                </h2>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                      Hero Introductory Label
-                    </label>
-                    <input
-                      type="text"
-                      value={settingsDraft.heroLabel}
-                      onChange={(e) =>
-                        setSettingsDraft({ ...settingsDraft, heroLabel: e.target.value })
-                      }
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                      Availability Indicator Text
-                    </label>
-                    <input
-                      type="text"
-                      value={settingsDraft.availabilityText}
-                      onChange={(e) =>
-                        setSettingsDraft({
-                          ...settingsDraft,
-                          availabilityText: e.target.value,
-                        })
-                      }
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                    Hero Main Headline
-                  </label>
-                  <input
-                    type="text"
-                    value={settingsDraft.heroHeadline}
-                    onChange={(e) =>
-                      setSettingsDraft({ ...settingsDraft, heroHeadline: e.target.value })
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                    Hero Supporting Text
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={settingsDraft.heroSubheadline}
-                    onChange={(e) =>
-                      setSettingsDraft({
-                        ...settingsDraft,
-                        heroSubheadline: e.target.value,
-                      })
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
-                  />
-                </div>
-
-                <div className="pt-3 border-t border-[#E8EDF4] space-y-3">
-                  <h3 className="text-sm font-bold text-[#071B3B]">
-                    Editable Statistics Row
-                  </h3>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {settingsDraft.stats.map((stat, idx) => (
-                      <div
-                        key={idx}
-                        className="p-4 rounded-xl border border-[#E8EDF4] space-y-2.5"
-                      >
-                        <div className="grid grid-cols-2 gap-2.5">
-                          <input
-                            type="text"
-                            value={stat.value}
-                            onChange={(e) => {
-                              const next = [...settingsDraft.stats];
-                              next[idx] = { ...stat, value: e.target.value };
-                              setSettingsDraft({ ...settingsDraft, stats: next });
-                            }}
-                            placeholder="Value (e.g. 4 Years)"
-                            className="px-3 py-2 rounded-lg border border-[#E8EDF4] text-sm font-mono font-bold"
-                          />
-                          <input
-                            type="text"
-                            value={stat.label}
-                            onChange={(e) => {
-                              const next = [...settingsDraft.stats];
-                              next[idx] = { ...stat, label: e.target.value };
-                              setSettingsDraft({ ...settingsDraft, stats: next });
-                            }}
-                            placeholder="Label"
-                            className="px-3 py-2 rounded-lg border border-[#E8EDF4] text-sm"
-                          />
-                        </div>
+                      <label className="block text-xs font-semibold text-[#071B3B] mb-1.5">
+                        New Password * (minimum 6 characters)
+                      </label>
+                      <div className="relative">
                         <input
-                          type="text"
-                          value={stat.context}
-                          onChange={(e) => {
-                            const next = [...settingsDraft.stats];
-                            next[idx] = { ...stat, context: e.target.value };
-                            setSettingsDraft({ ...settingsDraft, stats: next });
-                          }}
-                          placeholder="Context description"
-                          className="w-full px-3 py-2 rounded-lg border border-[#E8EDF4] text-xs"
+                          type={showNewPwd ? 'text' : 'password'}
+                          required
+                          minLength={6}
+                          value={newPwd}
+                          onChange={(e) => setNewPwd(e.target.value)}
+                          placeholder="Enter new password"
+                          className="w-full pl-3.5 pr-11 py-2.5 rounded-xl border border-[#E8EDF4] text-sm focus:outline-none focus:border-[#168BFF]"
                         />
+                        <button
+                          type="button"
+                          onClick={() => setShowNewPwd((p) => !p)}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-[#111827]/50 hover:text-[#071B3B]"
+                          aria-label="Toggle new password visibility"
+                        >
+                          {showNewPwd ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
                       </div>
-                    ))}
-                  </div>
-                </div>
+                    </div>
 
-                <div className="pt-3 border-t border-[#E8EDF4] space-y-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                      Introduction Headline
-                    </label>
-                    <input
-                      type="text"
-                      value={settingsDraft.introHeadline}
-                      onChange={(e) =>
-                        setSettingsDraft({
-                          ...settingsDraft,
-                          introHeadline: e.target.value,
-                        })
-                      }
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                      Introduction Body
-                    </label>
-                    <textarea
-                      rows={3}
-                      value={settingsDraft.introBody}
-                      onChange={(e) =>
-                        setSettingsDraft({ ...settingsDraft, introBody: e.target.value })
-                      }
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
-                    />
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleSaveSiteSettings}
-                  disabled={savingSettings}
-                  className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[#071B3B] text-white text-sm font-semibold hover:bg-[#168BFF] transition-colors"
-                >
-                  <Save className="w-4 h-4" />
-                  {savingSettings ? 'Saving...' : 'Save Live Website Changes'}
-                </button>
-              </div>
-            )}
-
-            {contentSubTab === 'about' && (
-              <div className="rounded-2xl bg-white border border-[#E8EDF4] p-6 sm:p-8 space-y-5">
-                <h2 className="text-lg font-bold text-[#071B3B]">
-                  About Page Profile &amp; Portrait
-                </h2>
-                <div>
-                  <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                    About Headline
-                  </label>
-                  <input
-                    type="text"
-                    value={settingsDraft.aboutHeadline}
-                    onChange={(e) =>
-                      setSettingsDraft({
-                        ...settingsDraft,
-                        aboutHeadline: e.target.value,
-                      })
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                    Professional Bio
-                  </label>
-                  <textarea
-                    rows={4}
-                    value={settingsDraft.aboutBio}
-                    onChange={(e) =>
-                      setSettingsDraft({ ...settingsDraft, aboutBio: e.target.value })
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
-                  />
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                      Creative Philosophy
-                    </label>
-                    <textarea
-                      rows={4}
-                      value={settingsDraft.aboutPhilosophy}
-                      onChange={(e) =>
-                        setSettingsDraft({
-                          ...settingsDraft,
-                          aboutPhilosophy: e.target.value,
-                        })
-                      }
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                      Problem-Solving Approach
-                    </label>
-                    <textarea
-                      rows={4}
-                      value={settingsDraft.aboutApproach}
-                      onChange={(e) =>
-                        setSettingsDraft({
-                          ...settingsDraft,
-                          aboutApproach: e.target.value,
-                        })
-                      }
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                    Founder Portrait URL (Replaceable)
-                  </label>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={settingsDraft.founderPortraitUrl}
-                      onChange={(e) =>
-                        setSettingsDraft({
-                          ...settingsDraft,
-                          founderPortraitUrl: e.target.value,
-                        })
-                      }
-                      className="flex-1 px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm font-mono"
-                    />
-                    <label className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-[#E8EDF4] text-xs font-semibold cursor-pointer hover:border-[#168BFF]">
-                      <Upload className="w-3.5 h-3.5" />
-                      Upload New Portrait
+                    <div>
+                      <label className="block text-xs font-semibold text-[#071B3B] mb-1.5">
+                        Confirm New Password *
+                      </label>
                       <input
-                        type="file"
-                        accept="image/*"
-                        className="sr-only"
-                        onChange={async (e) => {
-                          const file = e.target.files?.[0];
-                          if (!file) return;
-                          try {
-                            const up = await uploadFileToServer(file);
-                            setSettingsDraft({
-                              ...settingsDraft,
-                              founderPortraitUrl: up.url,
-                            });
-                            setBannerMessage({
-                              type: 'success',
-                              text: 'Portrait uploaded. Click Save About Page to publish.',
-                            });
-                          } catch (err) {
-                            setBannerMessage({
-                              type: 'error',
-                              text:
-                                err instanceof Error
-                                  ? err.message
-                                  : 'Portrait upload failed.',
-                            });
-                          }
-                        }}
+                        type={showNewPwd ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        value={confirmPwd}
+                        onChange={(e) => setConfirmPwd(e.target.value)}
+                        placeholder="Re-enter new password"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm focus:outline-none focus:border-[#168BFF]"
                       />
-                    </label>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleSaveSiteSettings}
-                  disabled={savingSettings}
-                  className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[#071B3B] text-white text-sm font-semibold hover:bg-[#168BFF] transition-colors"
-                >
-                  <Save className="w-4 h-4" />
-                  {savingSettings ? 'Saving...' : 'Save About Page'}
-                </button>
-              </div>
-            )}
+                    </div>
 
-            {contentSubTab === 'services' && (
-              <div className="rounded-2xl bg-white border border-[#E8EDF4] p-6 sm:p-8 space-y-6">
-                <h2 className="text-lg font-bold text-[#071B3B]">
-                  Edit Services Copy &amp; Positioning
-                </h2>
-                <div className="space-y-5">
-                  {settingsDraft.services.map((svc, idx) => (
-                    <div
-                      key={svc.id}
-                      className="p-5 rounded-xl border border-[#E8EDF4] space-y-3"
+                    <button
+                      type="submit"
+                      disabled={changingPwd}
+                      className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#071B3B] text-white text-sm font-semibold hover:bg-[#168BFF] disabled:opacity-60 transition-colors"
                     >
-                      <p className="text-sm font-bold text-[#071B3B]">
-                        {idx + 1}. {svc.title}
-                      </p>
-                      <input
-                        type="text"
-                        value={svc.shortDesc}
-                        onChange={(e) => {
-                          const next = [...settingsDraft.services];
-                          next[idx] = { ...svc, shortDesc: e.target.value };
-                          setSettingsDraft({ ...settingsDraft, services: next });
-                        }}
-                        className="w-full px-3.5 py-2 rounded-lg border border-[#E8EDF4] text-sm"
-                        placeholder="Short description"
-                      />
-                      <textarea
-                        rows={2}
-                        value={svc.fullDesc}
-                        onChange={(e) => {
-                          const next = [...settingsDraft.services];
-                          next[idx] = { ...svc, fullDesc: e.target.value };
-                          setSettingsDraft({ ...settingsDraft, services: next });
-                        }}
-                        className="w-full px-3.5 py-2 rounded-lg border border-[#E8EDF4] text-sm"
-                        placeholder="Full description"
-                      />
-                    </div>
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  onClick={handleSaveSiteSettings}
-                  disabled={savingSettings}
-                  className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[#071B3B] text-white text-sm font-semibold hover:bg-[#168BFF] transition-colors"
-                >
-                  <Save className="w-4 h-4" />
-                  {savingSettings ? 'Saving...' : 'Save Services'}
-                </button>
-              </div>
-            )}
-
-            {contentSubTab === 'testimonials' && (
-              <div className="space-y-6">
-                <div className="flex items-center justify-between">
-                  <p className="text-sm text-[#111827]/75">
-                    Replace editable placeholders with verified client testimonials or
-                    add new ones.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setEditingTestimonial({
-                        clientName: '',
-                        role: '',
-                        company: '',
-                        quote: '',
-                        projectType: 'Website Development',
-                        isPlaceholder: false,
-                        published: true,
-                        displayOrder: testimonialsList.length + 1,
-                      })
-                    }
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#168BFF] text-white text-xs font-semibold"
-                  >
-                    <Plus className="w-4 h-4" />
-                    Add Testimonial
-                  </button>
-                </div>
-
-                {editingTestimonial && (
-                  <form
-                    onSubmit={handleSaveTestimonial}
-                    className="rounded-2xl bg-white border border-[#168BFF]/40 p-6 space-y-4"
-                  >
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                      <input
-                        type="text"
-                        required
-                        placeholder="Client Name"
-                        value={editingTestimonial.clientName}
-                        onChange={(e) =>
-                          setEditingTestimonial({
-                            ...editingTestimonial,
-                            clientName: e.target.value,
-                          })
-                        }
-                        className="px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
-                      />
-                      <input
-                        type="text"
-                        required
-                        placeholder="Role / Title"
-                        value={editingTestimonial.role}
-                        onChange={(e) =>
-                          setEditingTestimonial({
-                            ...editingTestimonial,
-                            role: e.target.value,
-                          })
-                        }
-                        className="px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
-                      />
-                      <input
-                        type="text"
-                        required
-                        placeholder="Company"
-                        value={editingTestimonial.company}
-                        onChange={(e) =>
-                          setEditingTestimonial({
-                            ...editingTestimonial,
-                            company: e.target.value,
-                          })
-                        }
-                        className="px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
-                      />
-                    </div>
-                    <textarea
-                      rows={3}
-                      required
-                      placeholder="Verified client quote..."
-                      value={editingTestimonial.quote}
-                      onChange={(e) =>
-                        setEditingTestimonial({
-                          ...editingTestimonial,
-                          quote: e.target.value,
-                        })
-                      }
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
-                    />
-                    <div className="flex flex-wrap items-center gap-5">
-                      <label className="inline-flex items-center gap-2 text-xs font-medium">
-                        <input
-                          type="checkbox"
-                          checked={editingTestimonial.published}
-                          onChange={(e) =>
-                            setEditingTestimonial({
-                              ...editingTestimonial,
-                              published: e.target.checked,
-                            })
-                          }
-                        />
-                        Published
-                      </label>
-                      <label className="inline-flex items-center gap-2 text-xs font-medium">
-                        <input
-                          type="checkbox"
-                          checked={editingTestimonial.isPlaceholder}
-                          onChange={(e) =>
-                            setEditingTestimonial({
-                              ...editingTestimonial,
-                              isPlaceholder: e.target.checked,
-                            })
-                          }
-                        />
-                        Mark as Placeholder Slot
-                      </label>
-                    </div>
-                    <div className="flex gap-3">
-                      <button
-                        type="submit"
-                        className="px-5 py-2 rounded-xl bg-[#071B3B] text-white text-xs font-semibold"
-                      >
-                        Save Testimonial
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setEditingTestimonial(null)}
-                        className="px-4 py-2 rounded-xl border border-[#E8EDF4] text-xs font-semibold"
-                      >
-                        Cancel
-                      </button>
-                    </div>
+                      <KeyRound className="w-4 h-4" />
+                      {changingPwd ? 'Updating Password...' : 'Update CMS Password'}
+                    </button>
                   </form>
                 )}
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {testimonialsList.map((t) => (
-                    <div
-                      key={t.id}
-                      className="rounded-2xl bg-white border border-[#E8EDF4] p-5 space-y-3"
-                    >
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold text-[#168BFF]">
-                          {t.isPlaceholder ? 'Placeholder Slot' : 'Verified Review'}
-                        </span>
-                        <span className="text-[#111827]/60">
-                          {t.published ? 'Published' : 'Hidden'}
-                        </span>
-                      </div>
-                      <p className="text-sm text-[#111827]/85">&ldquo;{t.quote}&rdquo;</p>
-                      <p className="text-xs font-bold text-[#071B3B]">
-                        {t.clientName} · {t.role}, {t.company}
-                      </p>
-                      <div className="flex gap-3 pt-2 border-t border-[#E8EDF4] text-xs">
-                        <button
-                          type="button"
-                          onClick={() => setEditingTestimonial({ ...t })}
-                          className="font-semibold text-[#071B3B] hover:text-[#168BFF]"
-                        >
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteTestimonial(t)}
-                          className="font-semibold text-red-600 hover:underline"
-                        >
-                          Delete
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {contentSubTab === 'contact' && (
-              <div className="rounded-2xl bg-white border border-[#E8EDF4] p-6 sm:p-8 space-y-4">
-                <h2 className="text-lg font-bold text-[#071B3B]">
-                  Public Business Contact Information
-                </h2>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                      Contact Email
-                    </label>
-                    <input
-                      type="email"
-                      value={settingsDraft.contactEmail}
-                      onChange={(e) =>
-                        setSettingsDraft({
-                          ...settingsDraft,
-                          contactEmail: e.target.value,
-                        })
-                      }
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                      Primary Telephone
-                    </label>
-                    <input
-                      type="text"
-                      value={settingsDraft.primaryPhone}
-                      onChange={(e) =>
-                        setSettingsDraft({
-                          ...settingsDraft,
-                          primaryPhone: e.target.value,
-                        })
-                      }
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                      Alternative Telephone
-                    </label>
-                    <input
-                      type="text"
-                      value={settingsDraft.altPhone}
-                      onChange={(e) =>
-                        setSettingsDraft({ ...settingsDraft, altPhone: e.target.value })
-                      }
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                      WhatsApp Number
-                    </label>
-                    <input
-                      type="text"
-                      value={settingsDraft.whatsappNumber}
-                      onChange={(e) =>
-                        setSettingsDraft({
-                          ...settingsDraft,
-                          whatsappNumber: e.target.value,
-                        })
-                      }
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm font-mono"
-                    />
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleSaveSiteSettings}
-                  disabled={savingSettings}
-                  className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[#071B3B] text-white text-sm font-semibold hover:bg-[#168BFF] transition-colors"
-                >
-                  <Save className="w-4 h-4" />
-                  {savingSettings ? 'Saving...' : 'Save Contact Info'}
-                </button>
               </div>
             )}
           </div>
-        )}
-      </main>
+        </div>
+      </div>
     </div>
   );
 };

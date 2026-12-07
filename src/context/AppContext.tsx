@@ -31,13 +31,20 @@ interface AppContextValue {
   currentPath: PageRoute;
   navigate: (path: PageRoute) => void;
   siteSettings: WebsiteSettings;
+  setSiteSettings: React.Dispatch<React.SetStateAction<WebsiteSettings>>;
   projects: ProjectItem[];
+  setProjects: React.Dispatch<React.SetStateAction<ProjectItem[]>>;
   testimonials: TestimonialItem[];
+  setTestimonials: React.Dispatch<React.SetStateAction<TestimonialItem[]>>;
   loadingPublicData: boolean;
   refreshPublicData: () => Promise<void>;
   authUser: User | null;
   authReady: boolean;
   isAdmin: boolean;
+  cmsToken: string | null;
+  cmsEnvManaged: boolean;
+  setCmsSession: (token: string | null, envManaged?: boolean) => void;
+  lockCms: () => void;
   assistantOpen: boolean;
   preselectedService: ServiceCategory | null;
   openProjectAssistant: (service?: ServiceCategory) => void;
@@ -87,12 +94,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState<boolean>(false);
 
+  // Server-issued HMAC Bearer token stored strictly in React memory (never localStorage)
+  const [cmsToken, setCmsToken] = useState<string | null>(null);
+  const [cmsEnvManaged, setCmsEnvManaged] = useState<boolean>(false);
+
   const [assistantOpen, setAssistantOpen] = useState<boolean>(false);
   const [preselectedService, setPreselectedService] =
     useState<ServiceCategory | null>(null);
   const [activeCaseStudy, setActiveCaseStudy] = useState<ProjectItem | null>(
     null
   );
+
+  const setCmsSession = useCallback((token: string | null, envManaged = false) => {
+    setCmsToken(token);
+    setCmsEnvManaged(envManaged);
+  }, []);
+
+  const lockCms = useCallback(() => {
+    setCmsToken(null);
+  }, []);
 
   const refreshPublicData = useCallback(async () => {
     setLoadingPublicData(true);
@@ -181,13 +201,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         currentPath,
         navigate,
         siteSettings,
+        setSiteSettings,
         projects,
+        setProjects,
         testimonials,
+        setTestimonials,
         loadingPublicData,
         refreshPublicData,
         authUser,
         authReady,
         isAdmin,
+        cmsToken,
+        cmsEnvManaged,
+        setCmsSession,
+        lockCms,
         assistantOpen,
         preselectedService,
         openProjectAssistant,

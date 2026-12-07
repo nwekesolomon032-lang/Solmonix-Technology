@@ -564,8 +564,8 @@ export async function uploadFileToServer(file: File): Promise<{
   mimeType: string;
   sizeBytes: number;
 }> {
-  if (file.size > 4 * 1024 * 1024) {
-    throw new Error('File size must be 4 MB or smaller.');
+  if (file.size > 8 * 1024 * 1024) {
+    throw new Error('File size must be 8 MB or smaller.');
   }
 
   const base64 = await new Promise<string>((resolve, reject) => {
@@ -588,6 +588,43 @@ export async function uploadFileToServer(file: File): Promise<{
   const data = await res.json();
   if (!res.ok) {
     throw new Error(data.error || 'Upload failed.');
+  }
+  return data;
+}
+
+export async function loginCmsWithPassword(password: string): Promise<{
+  token: string;
+  expiresAt: number;
+  envManaged: boolean;
+}> {
+  const res = await fetch('/api/admin/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Unable to unlock CMS.');
+  }
+  return data;
+}
+
+export async function changeCmsPassword(
+  token: string,
+  currentPassword: string,
+  newPassword: string
+): Promise<{ ok: boolean; token: string; expiresAt: number }> {
+  const res = await fetch('/api/admin/change-password', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ currentPassword, newPassword }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Unable to update CMS password.');
   }
   return data;
 }
