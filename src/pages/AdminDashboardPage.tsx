@@ -1,5 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { signInWithPopup, signOut } from 'firebase/auth';
+import {
+  getRedirectResult,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+} from 'firebase/auth';
 import {
   CheckCircle2,
   Copy,
@@ -132,7 +137,11 @@ export const AdminDashboardPage: React.FC = () => {
     text: string;
   } | null>(null);
   const [authError, setAuthError] = useState('');
+  const [signingIn, setSigningIn] = useState(false);
   const [seeding, setSeeding] = useState(false);
+
+  const isInIframe =
+    typeof window !== 'undefined' && window.self !== window.top;
 
   // Project Editor State
   const [editingProject, setEditingProject] = useState<
@@ -202,19 +211,89 @@ export const AdminDashboardPage: React.FC = () => {
     }
   }, [authReady, isAdmin, loadAdminWorkspace]);
 
+  useEffect(() => {
+    getRedirectResult(auth).catch((err) => {
+      const code = (err as { code?: string })?.code;
+      if (code) {
+        setAuthError(formatFirebaseAuthError(err));
+      }
+    });
+  }, []);
+
+  function formatFirebaseAuthError(err: unknown): string {
+    const code = (err as { code?: string })?.code || '';
+    const rawMsg = err instanceof Error ? err.message : String(err);
+
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/popup-closed-by-user' ||
+      code === 'auth/cancelled-popup-request' ||
+      code === 'auth/web-storage-unsupported' ||
+      code === 'auth/internal-error'
+    ) {
+      if (isInIframe) {
+        return 'Your browser blocked or closed the Google sign-in popup inside the embedded preview. Click "Open Admin Portal in New Tab" below to sign in cleanly.';
+      }
+      return 'The Google sign-in popup was blocked or closed. Allow popups for this site or use "Sign In via Redirect" below.';
+    }
+    if (code === 'auth/unauthorized-domain') {
+      const host =
+        typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      return `Domain "${host}" is not authorized in Firebase Authentication. Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.`;
+    }
+    if (code === 'auth/operation-not-allowed') {
+      return 'Google Sign-In is disabled in Firebase Authentication. Enable Google under Firebase Console → Authentication → Sign-in method.';
+    }
+    return rawMsg || 'Sign-in failed. Please try again.';
+  }
+
   const handleGoogleSignIn = async () => {
+    if (signingIn) return;
     setAuthError('');
+    setSigningIn(true);
     try {
       await signInWithPopup(auth, googleAuthProvider);
     } catch (err) {
-      setAuthError(
-        err instanceof Error ? err.message : 'Sign-in failed. Please try again.'
-      );
+      const code = (err as { code?: string })?.code;
+      if (!isInIframe && code === 'auth/popup-blocked') {
+        try {
+          await signInWithRedirect(auth, googleAuthProvider);
+          return;
+        } catch (redirectErr) {
+          setAuthError(formatFirebaseAuthError(redirectErr));
+        }
+      } else {
+        setAuthError(formatFirebaseAuthError(err));
+      }
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleRedirectSignIn = async () => {
+    if (signingIn) return;
+    setAuthError('');
+    setSigningIn(true);
+    try {
+      await signInWithRedirect(auth, googleAuthProvider);
+    } catch (err) {
+      setAuthError(formatFirebaseAuthError(err));
+      setSigningIn(false);
     }
   };
 
   const handleSignOut = async () => {
     await signOut(auth);
+  };
+
+  const handleSwitchAccount = async () => {
+    setAuthError('');
+    try {
+      await signOut(auth);
+      await signInWithPopup(auth, googleAuthProvider);
+    } catch (err) {
+      setAuthError(formatFirebaseAuthError(err));
+    }
   };
 
   const handleSeedDatabase = async () => {
@@ -573,19 +652,43 @@ export const AdminDashboardPage: React.FC = () => {
           </p>
 
           {authError && (
-            <p className="text-xs text-red-300 bg-red-950/50 border border-red-500/30 rounded-lg p-3">
+            <div className="text-xs text-red-200 bg-red-950/60 border border-red-400/35 rounded-lg p-3.5 leading-relaxed">
               {authError}
-            </p>
+            </div>
           )}
 
-          <button
-            type="button"
-            onClick={handleGoogleSignIn}
-            className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#168BFF] text-white text-sm font-semibold hover:bg-white hover:text-[#071B3B] transition-colors"
-          >
-            <ShieldCheck className="w-4 h-4" />
-            Sign In with Google
-          </button>
+          <div className="space-y-3">
+            <button
+              type="button"
+              onClick={handleGoogleSignIn}
+              disabled={signingIn}
+              className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#168BFF] text-white text-sm font-semibold hover:bg-white hover:text-[#071B3B] disabled:opacity-60 transition-colors"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              {signingIn ? 'Opening Google Sign-In...' : 'Sign In with Google'}
+            </button>
+
+            {isInIframe ? (
+              <a
+                href="/#/admin"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl border border-white/20 bg-white/5 text-white text-xs font-semibold hover:bg-white/15 transition-colors"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                Open Admin Portal in New Tab
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={handleRedirectSignIn}
+                disabled={signingIn}
+                className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl border border-white/20 bg-white/5 text-white text-xs font-semibold hover:bg-white/15 disabled:opacity-60 transition-colors"
+              >
+                Sign In via Full-Page Redirect
+              </button>
+            )}
+          </div>
 
           <button
             type="button"
@@ -611,8 +714,21 @@ export const AdminDashboardPage: React.FC = () => {
           <p className="text-sm text-[#E8EDF4]/80 leading-relaxed">
             Signed in as <span className="font-mono">{authUser.email}</span>. This
             account does not have administrator permissions for SOLMONIX TECHNOLOGY.
+            Please sign in with <span className="font-mono text-[#DCEEFF]">solmonix.tech@gmail.com</span>.
           </p>
-          <div className="flex items-center gap-3">
+          {authError && (
+            <p className="text-xs text-red-200 bg-red-950/60 border border-red-400/35 rounded-lg p-3">
+              {authError}
+            </p>
+          )}
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={handleSwitchAccount}
+              className="px-4 py-2.5 rounded-lg bg-[#168BFF] text-white text-sm font-semibold hover:bg-white hover:text-[#071B3B] transition-colors"
+            >
+              Switch Google Account
+            </button>
             <button
               type="button"
               onClick={handleSignOut}
