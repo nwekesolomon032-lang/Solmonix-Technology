@@ -1,0 +1,609 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import {
+  db,
+  handleFirestoreError,
+  OperationType,
+} from '../lib/firebase';
+import {
+  AdminActivity,
+  ClientInquiry,
+  InquiryStatus,
+  MediaCategory,
+  MediaItem,
+  ProjectItem,
+  TestimonialItem,
+  WebsiteSettings,
+} from '../types/solmonix';
+import {
+  DEFAULT_PROJECTS,
+  DEFAULT_SITE_SETTINGS,
+  DEFAULT_TESTIMONIALS,
+} from '../data/defaults';
+
+function makeSafeId(prefix: string): string {
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `${prefix}_${Date.now()}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+function toIsoString(val: unknown): string | undefined {
+  if (!val) return undefined;
+  if (typeof val === 'string') return val;
+  if (typeof val === 'object' && val !== null && 'toDate' in val && typeof (val as { toDate: () => Date }).toDate === 'function') {
+    return (val as { toDate: () => Date }).toDate().toISOString();
+  }
+  return undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Public & Admin Data Loaders
+// ---------------------------------------------------------------------------
+export async function fetchSiteSettings(): Promise<WebsiteSettings> {
+  const path = 'site_settings/main';
+  try {
+    const snap = await getDoc(doc(db, 'site_settings', 'main'));
+    if (!snap.exists()) {
+      return DEFAULT_SITE_SETTINGS;
+    }
+    const data = snap.data();
+    const legacyPortrait = '/src/assets/images/about_founder_portrait_1796646122537.jpg';
+    const founderPortraitUrl =
+      !data.founderPortraitUrl || data.founderPortraitUrl === legacyPortrait
+        ? DEFAULT_SITE_SETTINGS.founderPortraitUrl
+        : data.founderPortraitUrl;
+    return {
+      ...DEFAULT_SITE_SETTINGS,
+      ...data,
+      founderPortraitUrl,
+      updatedAt: toIsoString(data.updatedAt),
+    } as WebsiteSettings;
+  } catch (error) {
+    console.warn('Using default site settings fallback:', error);
+    return DEFAULT_SITE_SETTINGS;
+  }
+}
+
+export async function fetchPublishedProjects(): Promise<ProjectItem[]> {
+  const path = 'projects';
+  try {
+    const q = query(
+      collection(db, path),
+      where('published', '==', true),
+      limit(50)
+    );
+    const snap = await getDocs(q);
+    if (snap.empty) {
+      return DEFAULT_PROJECTS.filter((p) => p.published);
+    }
+    const items = snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ...data,
+        createdAt: toIsoString(data.createdAt),
+        updatedAt: toIsoString(data.updatedAt),
+      } as ProjectItem;
+    });
+    return items.sort((a, b) => (a.displayOrder ?? 99) - (b.displayOrder ?? 99));
+  } catch (error) {
+    console.warn('Using default projects fallback:', error);
+    return DEFAULT_PROJECTS.filter((p) => p.published);
+  }
+}
+
+export async function fetchPublishedTestimonials(): Promise<TestimonialItem[]> {
+  const path = 'testimonials';
+  try {
+    const q = query(
+      collection(db, path),
+      where('published', '==', true),
+      limit(20)
+    );
+    const snap = await getDocs(q);
+    if (snap.empty) {
+      return DEFAULT_TESTIMONIALS.filter((t) => t.published);
+    }
+    const items = snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ...data,
+        createdAt: toIsoString(data.createdAt),
+        updatedAt: toIsoString(data.updatedAt),
+      } as TestimonialItem;
+    });
+    return items.sort((a, b) => (a.displayOrder ?? 99) - (b.displayOrder ?? 99));
+  } catch (error) {
+    console.warn('Using default testimonials fallback:', error);
+    return DEFAULT_TESTIMONIALS.filter((t) => t.published);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Public Inquiry Submission
+// ---------------------------------------------------------------------------
+export interface CreateInquiryPayload {
+  fullName: string;
+  email: string;
+  phone: string;
+  businessName: string;
+  serviceRequired: string;
+  budget: string;
+  timeline: string;
+  description: string;
+  attachmentName: string;
+  attachmentUrl: string;
+  source: 'contact_form' | 'project_assistant';
+}
+
+export async function submitClientInquiry(payload: CreateInquiryPayload): Promise<string> {
+  const inquiryId = makeSafeId('inq');
+  const path = `inquiries/${inquiryId}`;
+  try {
+    await setDoc(doc(db, 'inquiries', inquiryId), {
+      fullName: payload.fullName.trim().slice(0, 120),
+      email: payload.email.trim().slice(0, 160),
+      phone: payload.phone.trim().slice(0, 40),
+      businessName: payload.businessName.trim().slice(0, 140),
+      serviceRequired: payload.serviceRequired.trim().slice(0, 80),
+      budget: payload.budget.trim().slice(0, 80),
+      timeline: payload.timeline.trim().slice(0, 80),
+      description: payload.description.trim().slice(0, 4000),
+      attachmentName: payload.attachmentName.trim().slice(0, 200),
+      attachmentUrl: payload.attachmentUrl.trim().slice(0, 1500),
+      source: payload.source,
+      status: 'New',
+      notes: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return inquiryId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Admin Operations (Require Verified Admin Auth)
+// ---------------------------------------------------------------------------
+export async function logAdminActivity(
+  action: string,
+  target: string,
+  actorEmail: string
+): Promise<void> {
+  const id = makeSafeId('act');
+  try {
+    await setDoc(doc(db, 'activities', id), {
+      action: action.slice(0, 200),
+      target: target.slice(0, 200),
+      actorEmail: actorEmail.slice(0, 160),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    console.warn('Activity log write skipped:', error);
+  }
+}
+
+export async function adminFetchAllProjects(): Promise<ProjectItem[]> {
+  const path = 'projects';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(100)));
+    const items = snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ...data,
+        createdAt: toIsoString(data.createdAt),
+        updatedAt: toIsoString(data.updatedAt),
+      } as ProjectItem;
+    });
+    return items.sort((a, b) => (a.displayOrder ?? 99) - (b.displayOrder ?? 99));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function adminSaveProject(
+  project: Omit<ProjectItem, 'id' | 'createdAt' | 'updatedAt'> & { id?: string },
+  actorEmail: string
+): Promise<string> {
+  const isNew = !project.id;
+  const projectId = (project.id || makeSafeId('proj')).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const path = `projects/${projectId}`;
+  const cleanPayload = {
+    title: project.title.trim().slice(0, 140),
+    slug: project.slug.trim().toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 140),
+    category: project.category,
+    shortDescription: project.shortDescription.trim().slice(0, 500),
+    thumbnailUrl: project.thumbnailUrl.trim().slice(0, 1500),
+    screenshots: (project.screenshots || []).slice(0, 8),
+    videoUrl: (project.videoUrl || '').trim().slice(0, 1500),
+    liveUrl: (project.liveUrl || '').trim().slice(0, 1500),
+    clientIndustry: (project.clientIndustry || '').trim().slice(0, 140),
+    isDemo: Boolean(project.isDemo),
+    featured: Boolean(project.featured),
+    published: Boolean(project.published),
+    overview: (project.overview || '').trim().slice(0, 3000),
+    challenge: (project.challenge || '').trim().slice(0, 3000),
+    solution: (project.solution || '').trim().slice(0, 3000),
+    outcome: (project.outcome || '').trim().slice(0, 3000),
+    tools: (project.tools || []).slice(0, 15),
+    displayOrder: Number(project.displayOrder) || 1,
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    if (isNew) {
+      await setDoc(doc(db, 'projects', projectId), {
+        ...cleanPayload,
+        createdAt: serverTimestamp(),
+      });
+      await logAdminActivity('Created project', cleanPayload.title, actorEmail);
+    } else {
+      await updateDoc(doc(db, 'projects', projectId), cleanPayload);
+      await logAdminActivity('Updated project', cleanPayload.title, actorEmail);
+    }
+    return projectId;
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function adminDeleteProject(projectId: string, title: string, actorEmail: string): Promise<void> {
+  const path = `projects/${projectId}`;
+  try {
+    await deleteDoc(doc(db, 'projects', projectId));
+    await logAdminActivity('Deleted project', title, actorEmail);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function adminFetchInquiries(): Promise<ClientInquiry[]> {
+  const path = 'inquiries';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(100)));
+    const items = snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ...data,
+        createdAt: toIsoString(data.createdAt),
+        updatedAt: toIsoString(data.updatedAt),
+      } as ClientInquiry;
+    });
+    return items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function adminUpdateInquiry(
+  inquiryId: string,
+  updates: { status: InquiryStatus; notes: string },
+  clientName: string,
+  actorEmail: string
+): Promise<void> {
+  const path = `inquiries/${inquiryId}`;
+  try {
+    await updateDoc(doc(db, 'inquiries', inquiryId), {
+      status: updates.status,
+      notes: updates.notes.slice(0, 4000),
+      updatedAt: serverTimestamp(),
+    });
+    await logAdminActivity(`Updated inquiry (${updates.status})`, clientName, actorEmail);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminDeleteInquiry(inquiryId: string, clientName: string, actorEmail: string): Promise<void> {
+  const path = `inquiries/${inquiryId}`;
+  try {
+    await deleteDoc(doc(db, 'inquiries', inquiryId));
+    await logAdminActivity('Deleted inquiry', clientName, actorEmail);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function adminFetchMedia(): Promise<MediaItem[]> {
+  const path = 'media';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(100)));
+    const items = snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ...data,
+        createdAt: toIsoString(data.createdAt),
+      } as MediaItem;
+    });
+    return items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function adminCreateMedia(
+  item: { title: string; category: MediaCategory; url: string; mimeType: string; sizeBytes: number },
+  actorEmail: string
+): Promise<string> {
+  const id = makeSafeId('media');
+  const path = `media/${id}`;
+  try {
+    await setDoc(doc(db, 'media', id), {
+      title: item.title.trim().slice(0, 140),
+      category: item.category,
+      url: item.url.trim().slice(0, 1500),
+      mimeType: item.mimeType.slice(0, 100),
+      sizeBytes: Number(item.sizeBytes) || 0,
+      createdAt: serverTimestamp(),
+    });
+    await logAdminActivity('Added media asset', item.title, actorEmail);
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function adminDeleteMedia(mediaId: string, title: string, actorEmail: string): Promise<void> {
+  const path = `media/${mediaId}`;
+  try {
+    await deleteDoc(doc(db, 'media', mediaId));
+    await logAdminActivity('Deleted media asset', title, actorEmail);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function adminFetchTestimonials(): Promise<TestimonialItem[]> {
+  const path = 'testimonials';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(50)));
+    const items = snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ...data,
+        createdAt: toIsoString(data.createdAt),
+        updatedAt: toIsoString(data.updatedAt),
+      } as TestimonialItem;
+    });
+    return items.sort((a, b) => (a.displayOrder ?? 99) - (b.displayOrder ?? 99));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function adminSaveTestimonial(
+  testimonial: Omit<TestimonialItem, 'id' | 'createdAt' | 'updatedAt'> & { id?: string },
+  actorEmail: string
+): Promise<string> {
+  const isNew = !testimonial.id;
+  const id = (testimonial.id || makeSafeId('test')).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const path = `testimonials/${id}`;
+  const cleanPayload = {
+    clientName: testimonial.clientName.trim().slice(0, 120),
+    role: testimonial.role.trim().slice(0, 120),
+    company: testimonial.company.trim().slice(0, 120),
+    quote: testimonial.quote.trim().slice(0, 1200),
+    projectType: (testimonial.projectType || '').trim().slice(0, 100),
+    isPlaceholder: Boolean(testimonial.isPlaceholder),
+    published: Boolean(testimonial.published),
+    displayOrder: Number(testimonial.displayOrder) || 1,
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    if (isNew) {
+      await setDoc(doc(db, 'testimonials', id), {
+        ...cleanPayload,
+        createdAt: serverTimestamp(),
+      });
+      await logAdminActivity('Added testimonial', cleanPayload.clientName, actorEmail);
+    } else {
+      await updateDoc(doc(db, 'testimonials', id), cleanPayload);
+      await logAdminActivity('Updated testimonial', cleanPayload.clientName, actorEmail);
+    }
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function adminDeleteTestimonial(id: string, name: string, actorEmail: string): Promise<void> {
+  const path = `testimonials/${id}`;
+  try {
+    await deleteDoc(doc(db, 'testimonials', id));
+    await logAdminActivity('Deleted testimonial', name, actorEmail);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function adminSaveSiteSettings(
+  settings: WebsiteSettings,
+  actorEmail: string
+): Promise<void> {
+  const path = 'site_settings/main';
+  try {
+    const cleanStats = settings.stats.slice(0, 6).map((s) => ({
+      label: String(s.label || '').slice(0, 80),
+      value: String(s.value || '').slice(0, 40),
+      context: String(s.context || '').slice(0, 160),
+    }));
+    const cleanServices = settings.services.slice(0, 10).map((s) => ({
+      id: String(s.id || '').slice(0, 60),
+      slug: String(s.slug || '').slice(0, 60),
+      title: s.title,
+      shortDesc: String(s.shortDesc || '').slice(0, 400),
+      fullDesc: String(s.fullDesc || '').slice(0, 800),
+      problemsSolved: String(s.problemsSolved || '').slice(0, 600),
+      deliverables: (s.deliverables || []).slice(0, 8),
+      benefits: (s.benefits || []).slice(0, 8),
+    }));
+
+    await setDoc(doc(db, 'site_settings', 'main'), {
+      heroLabel: settings.heroLabel.trim().slice(0, 120),
+      heroHeadline: settings.heroHeadline.trim().slice(0, 240),
+      heroSubheadline: settings.heroSubheadline.trim().slice(0, 600),
+      availabilityText: settings.availabilityText.trim().slice(0, 160),
+      introHeadline: settings.introHeadline.trim().slice(0, 200),
+      introBody: settings.introBody.trim().slice(0, 1200),
+      aboutHeadline: settings.aboutHeadline.trim().slice(0, 200),
+      aboutBio: settings.aboutBio.trim().slice(0, 2500),
+      aboutPhilosophy: settings.aboutPhilosophy.trim().slice(0, 2000),
+      aboutApproach: settings.aboutApproach.trim().slice(0, 2000),
+      founderPortraitUrl: settings.founderPortraitUrl.trim().slice(0, 1500),
+      toolsAndTech: settings.toolsAndTech.slice(0, 24),
+      stats: cleanStats,
+      services: cleanServices,
+      contactEmail: settings.contactEmail.trim().slice(0, 160),
+      primaryPhone: settings.primaryPhone.trim().slice(0, 40),
+      altPhone: settings.altPhone.trim().slice(0, 40),
+      whatsappNumber: settings.whatsappNumber.trim().slice(0, 40),
+      updatedAt: serverTimestamp(),
+    });
+    await logAdminActivity('Updated website content & settings', 'Main Site Config', actorEmail);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function adminFetchActivities(): Promise<AdminActivity[]> {
+  const path = 'activities';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(40)));
+    const items = snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ...data,
+        createdAt: toIsoString(data.createdAt),
+      } as AdminActivity;
+    });
+    return items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function adminSeedInitialDatabase(actorEmail: string): Promise<void> {
+  const existingSettings = await getDoc(doc(db, 'site_settings', 'main'));
+  if (!existingSettings.exists()) {
+    await adminSaveSiteSettings(DEFAULT_SITE_SETTINGS, actorEmail);
+  }
+
+  const existingProjects = await getDocs(query(collection(db, 'projects'), limit(1)));
+  if (existingProjects.empty) {
+    for (const proj of DEFAULT_PROJECTS) {
+      await setDoc(doc(db, 'projects', proj.id), {
+        title: proj.title,
+        slug: proj.slug,
+        category: proj.category,
+        shortDescription: proj.shortDescription,
+        thumbnailUrl: proj.thumbnailUrl,
+        screenshots: proj.screenshots,
+        videoUrl: proj.videoUrl,
+        liveUrl: proj.liveUrl,
+        clientIndustry: proj.clientIndustry,
+        isDemo: proj.isDemo,
+        featured: proj.featured,
+        published: proj.published,
+        overview: proj.overview,
+        challenge: proj.challenge,
+        solution: proj.solution,
+        outcome: proj.outcome,
+        tools: proj.tools,
+        displayOrder: proj.displayOrder,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
+
+  const existingTestimonials = await getDocs(query(collection(db, 'testimonials'), limit(1)));
+  if (existingTestimonials.empty) {
+    for (const t of DEFAULT_TESTIMONIALS) {
+      await setDoc(doc(db, 'testimonials', t.id), {
+        clientName: t.clientName,
+        role: t.role,
+        company: t.company,
+        quote: t.quote,
+        projectType: t.projectType,
+        isPlaceholder: t.isPlaceholder,
+        published: t.published,
+        displayOrder: t.displayOrder,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
+
+  await logAdminActivity('Initialized default portfolio content', 'Firestore Database', actorEmail);
+}
+
+// ---------------------------------------------------------------------------
+// File Upload & AI Assistant API Helpers
+// ---------------------------------------------------------------------------
+export async function uploadFileToServer(file: File): Promise<{
+  url: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+}> {
+  if (file.size > 4 * 1024 * 1024) {
+    throw new Error('File size must be 4 MB or smaller.');
+  }
+
+  const base64 = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to read selected file.'));
+    reader.readAsDataURL(file);
+  });
+
+  const res = await fetch('/api/upload', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      filename: file.name,
+      mimeType: file.type || 'application/octet-stream',
+      dataBase64: base64,
+    }),
+  });
+
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Upload failed.');
+  }
+  return data;
+}
+
+export async function sendAssistantChat(
+  messages: { role: 'user' | 'assistant'; content: string }[],
+  context?: { service?: string; businessName?: string; budget?: string; timeline?: string }
+): Promise<string> {
+  const res = await fetch('/api/assistant/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messages, context }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Assistant unavailable right now.');
+  }
+  return data.reply;
+}

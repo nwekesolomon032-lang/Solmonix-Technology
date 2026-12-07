@@ -1,0 +1,483 @@
+import React, { useState } from 'react';
+import {
+  ArrowUpRight,
+  CheckCircle2,
+  Mail,
+  MessageSquare,
+  Paperclip,
+  Phone,
+  Send,
+  Sparkles,
+  Upload,
+} from 'lucide-react';
+import {
+  BUDGET_OPTIONS,
+  SERVICE_CATEGORIES,
+  TIMELINE_OPTIONS,
+} from '../data/defaults';
+import { useApp } from '../context/AppContext';
+import {
+  submitClientInquiry,
+  uploadFileToServer,
+} from '../services/firestoreService';
+
+export const ContactPage: React.FC = () => {
+  const { siteSettings, openProjectAssistant } = useApp();
+
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
+  const [businessName, setBusinessName] = useState('');
+  const [serviceRequired, setServiceRequired] = useState<string>(
+    SERVICE_CATEGORIES[0]
+  );
+  const [budget, setBudget] = useState<string>(BUDGET_OPTIONS[1]);
+  const [timeline, setTimeline] = useState<string>(TIMELINE_OPTIONS[1]);
+  const [description, setDescription] = useState('');
+  const [attachmentName, setAttachmentName] = useState('');
+  const [attachmentUrl, setAttachmentUrl] = useState('');
+  const [uploading, setUploading] = useState(false);
+
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [successId, setSuccessId] = useState('');
+
+  const whatsappDigits = siteSettings.whatsappNumber.replace(/\D/g, '');
+  const whatsappHref = `https://wa.me/${whatsappDigits}?text=${encodeURIComponent(
+    'Hello SOLMONIX TECHNOLOGY, I would like to discuss a project.'
+  )}`;
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setErrorMsg('');
+    setUploading(true);
+    try {
+      const uploaded = await uploadFileToServer(file);
+      setAttachmentName(uploaded.filename);
+      setAttachmentUrl(uploaded.url);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Failed to upload attachment.'
+      );
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+
+    if (fullName.trim().length < 2) {
+      setErrorMsg('Please enter your full name.');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      setErrorMsg('Please provide a valid email address.');
+      return;
+    }
+    if (phone.trim().length < 7) {
+      setErrorMsg('Please provide a valid telephone or WhatsApp number.');
+      return;
+    }
+    if (description.trim().length < 10) {
+      setErrorMsg('Please describe your project (at least 10 characters).');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const id = await submitClientInquiry({
+        fullName,
+        email,
+        phone,
+        businessName,
+        serviceRequired,
+        budget,
+        timeline,
+        description,
+        attachmentName,
+        attachmentUrl,
+        source: 'contact_form',
+      });
+      setSuccessId(id);
+      setFullName('');
+      setEmail('');
+      setPhone('');
+      setBusinessName('');
+      setDescription('');
+      setAttachmentName('');
+      setAttachmentUrl('');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Could not submit inquiry right now. Please try again.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="bg-white">
+      {/* Header */}
+      <section className="bg-[#071B3B] text-white py-16 sm:py-20 border-b border-white/10">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="max-w-3xl">
+            <p className="text-xs font-semibold tracking-[0.12em] text-[#168BFF] uppercase mb-3">
+              Contact SOLMONIX TECHNOLOGY
+            </p>
+            <h1 className="text-3xl sm:text-5xl font-extrabold text-white text-balance leading-tight mb-5">
+              Let&rsquo;s Build Something Exceptional.
+            </h1>
+            <p className="text-base sm:text-lg text-[#E8EDF4]/80 leading-relaxed">
+              Have a project in mind? Tell me what you&rsquo;re planning, and let&rsquo;s
+              explore how we can bring your vision to life.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* Main Split: Contact Info + Form */}
+      <section className="py-16 sm:py-20">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-12">
+            {/* Left Info Column */}
+            <div className="lg:col-span-5 space-y-6">
+              <div className="rounded-2xl border border-[#E8EDF4] bg-[#E8EDF4]/30 p-7 space-y-5">
+                <h2 className="text-xl font-bold text-[#071B3B]">
+                  Direct Communication Channels
+                </h2>
+
+                <div className="space-y-4 text-sm">
+                  <a
+                    href={`mailto:${siteSettings.contactEmail}`}
+                    className="flex items-start gap-3.5 text-[#111827] hover:text-[#168BFF] transition-colors"
+                  >
+                    <Mail className="w-5 h-5 text-[#168BFF] mt-0.5 shrink-0" />
+                    <div>
+                      <p className="text-xs text-[#111827]/60">Email</p>
+                      <p className="font-semibold">{siteSettings.contactEmail}</p>
+                    </div>
+                  </a>
+
+                  <a
+                    href={`tel:${siteSettings.primaryPhone.replace(/\s+/g, '')}`}
+                    className="flex items-start gap-3.5 text-[#111827] hover:text-[#168BFF] transition-colors"
+                  >
+                    <Phone className="w-5 h-5 text-[#168BFF] mt-0.5 shrink-0" />
+                    <div>
+                      <p className="text-xs text-[#111827]/60">
+                        Primary Telephone
+                      </p>
+                      <p className="font-semibold font-mono">
+                        {siteSettings.primaryPhone}
+                      </p>
+                    </div>
+                  </a>
+
+                  {siteSettings.altPhone && (
+                    <a
+                      href={`tel:${siteSettings.altPhone.replace(/\s+/g, '')}`}
+                      className="flex items-start gap-3.5 text-[#111827] hover:text-[#168BFF] transition-colors"
+                    >
+                      <Phone className="w-5 h-5 text-[#071B3B]/60 mt-0.5 shrink-0" />
+                      <div>
+                        <p className="text-xs text-[#111827]/60">
+                          Alternative Telephone
+                        </p>
+                        <p className="font-semibold font-mono">
+                          {siteSettings.altPhone}
+                        </p>
+                      </div>
+                    </a>
+                  )}
+
+                  <a
+                    href={whatsappHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-start gap-3.5 text-[#111827] hover:text-[#168BFF] transition-colors"
+                  >
+                    <MessageSquare className="w-5 h-5 text-[#168BFF] mt-0.5 shrink-0" />
+                    <div>
+                      <p className="text-xs text-[#111827]/60">WhatsApp</p>
+                      <p className="font-semibold font-mono">
+                        {siteSettings.whatsappNumber}
+                      </p>
+                    </div>
+                  </a>
+                </div>
+              </div>
+
+              {/* Guided Interactive Assistant Card */}
+              <div className="rounded-2xl bg-[#071B3B] text-white p-7 space-y-4">
+                <div className="flex items-center gap-2 text-[#168BFF] text-xs font-semibold">
+                  <Sparkles className="w-4 h-4" />
+                  <span>Guided Project Scoping</span>
+                </div>
+                <h3 className="text-xl font-bold">
+                  Prefer a Step-by-Step Guided Brief?
+                </h3>
+                <p className="text-sm text-[#E8EDF4]/75 leading-relaxed">
+                  Launch the Interactive Client Project Assistant to walk through
+                  service selection, budget, timeline, and optional AI scoping advice
+                  step by step.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => openProjectAssistant()}
+                  className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-[#168BFF] text-white text-sm font-semibold hover:bg-white hover:text-[#071B3B] transition-colors"
+                >
+                  Open Project Assistant
+                  <ArrowUpRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Right Inquiry Form Column */}
+            <div className="lg:col-span-7">
+              <div className="rounded-2xl border border-[#E8EDF4] bg-white p-7 sm:p-10">
+                <h2 className="text-2xl font-bold text-[#071B3B] mb-2">
+                  Project Inquiry Form
+                </h2>
+                <p className="text-sm text-[#111827]/70 mb-7">
+                  Complete the brief below and I will respond with next steps.
+                </p>
+
+                {successId ? (
+                  <div className="rounded-2xl bg-[#DCEEFF]/45 border border-[#168BFF]/25 p-8 text-center space-y-4">
+                    <CheckCircle2 className="w-10 h-10 text-[#168BFF] mx-auto" />
+                    <h3 className="text-xl font-bold text-[#071B3B]">
+                      Inquiry Submitted Successfully
+                    </h3>
+                    <p className="text-sm text-[#111827]/75 max-w-md mx-auto">
+                      Thank you for reaching out to SOLMONIX TECHNOLOGY. Your inquiry
+                      has been recorded and I will follow up shortly.
+                    </p>
+                    <p className="text-xs font-mono text-[#111827]/55">
+                      Reference: {successId}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setSuccessId('')}
+                      className="px-5 py-2.5 rounded-xl bg-[#071B3B] text-white text-sm font-semibold hover:bg-[#168BFF] transition-colors"
+                    >
+                      Send Another Inquiry
+                    </button>
+                  </div>
+                ) : (
+                  <form onSubmit={handleSubmit} className="space-y-5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+                      <div>
+                        <label
+                          htmlFor="contact-fullname"
+                          className="block text-xs font-semibold text-[#071B3B] mb-1.5"
+                        >
+                          Full Name *
+                        </label>
+                        <input
+                          id="contact-fullname"
+                          type="text"
+                          required
+                          value={fullName}
+                          onChange={(e) => setFullName(e.target.value)}
+                          placeholder="Your full name"
+                          className="w-full px-4 py-3 rounded-xl border border-[#E8EDF4] focus:border-[#168BFF] focus:outline-none text-sm"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="contact-email"
+                          className="block text-xs font-semibold text-[#071B3B] mb-1.5"
+                        >
+                          Email Address *
+                        </label>
+                        <input
+                          id="contact-email"
+                          type="email"
+                          required
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          placeholder="name@company.com"
+                          className="w-full px-4 py-3 rounded-xl border border-[#E8EDF4] focus:border-[#168BFF] focus:outline-none text-sm"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+                      <div>
+                        <label
+                          htmlFor="contact-phone"
+                          className="block text-xs font-semibold text-[#071B3B] mb-1.5"
+                        >
+                          Phone Number *
+                        </label>
+                        <input
+                          id="contact-phone"
+                          type="tel"
+                          required
+                          value={phone}
+                          onChange={(e) => setPhone(e.target.value)}
+                          placeholder="+234..."
+                          className="w-full px-4 py-3 rounded-xl border border-[#E8EDF4] focus:border-[#168BFF] focus:outline-none text-sm"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="contact-business"
+                          className="block text-xs font-semibold text-[#071B3B] mb-1.5"
+                        >
+                          Business / Organization Name
+                        </label>
+                        <input
+                          id="contact-business"
+                          type="text"
+                          value={businessName}
+                          onChange={(e) => setBusinessName(e.target.value)}
+                          placeholder="Company or personal brand"
+                          className="w-full px-4 py-3 rounded-xl border border-[#E8EDF4] focus:border-[#168BFF] focus:outline-none text-sm"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
+                      <div>
+                        <label
+                          htmlFor="contact-service"
+                          className="block text-xs font-semibold text-[#071B3B] mb-1.5"
+                        >
+                          Service Required *
+                        </label>
+                        <select
+                          id="contact-service"
+                          value={serviceRequired}
+                          onChange={(e) => setServiceRequired(e.target.value)}
+                          className="w-full px-3.5 py-3 rounded-xl border border-[#E8EDF4] focus:border-[#168BFF] focus:outline-none text-sm bg-white"
+                        >
+                          {SERVICE_CATEGORIES.map((s) => (
+                            <option key={s} value={s}>
+                              {s}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="contact-budget"
+                          className="block text-xs font-semibold text-[#071B3B] mb-1.5"
+                        >
+                          Estimated Budget *
+                        </label>
+                        <select
+                          id="contact-budget"
+                          value={budget}
+                          onChange={(e) => setBudget(e.target.value)}
+                          className="w-full px-3.5 py-3 rounded-xl border border-[#E8EDF4] focus:border-[#168BFF] focus:outline-none text-sm bg-white"
+                        >
+                          {BUDGET_OPTIONS.map((b) => (
+                            <option key={b} value={b}>
+                              {b}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="contact-timeline"
+                          className="block text-xs font-semibold text-[#071B3B] mb-1.5"
+                        >
+                          Project Timeline *
+                        </label>
+                        <select
+                          id="contact-timeline"
+                          value={timeline}
+                          onChange={(e) => setTimeline(e.target.value)}
+                          className="w-full px-3.5 py-3 rounded-xl border border-[#E8EDF4] focus:border-[#168BFF] focus:outline-none text-sm bg-white"
+                        >
+                          {TIMELINE_OPTIONS.map((t) => (
+                            <option key={t} value={t}>
+                              {t}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="contact-description"
+                        className="block text-xs font-semibold text-[#071B3B] mb-1.5"
+                      >
+                        Project Description *
+                      </label>
+                      <textarea
+                        id="contact-description"
+                        rows={5}
+                        required
+                        value={description}
+                        onChange={(e) => setDescription(e.target.value)}
+                        placeholder="Describe your objectives, scope, reference inspirations, and any key deliverables..."
+                        className="w-full px-4 py-3 rounded-xl border border-[#E8EDF4] focus:border-[#168BFF] focus:outline-none text-sm leading-relaxed"
+                      />
+                    </div>
+
+                    {/* File Attachment */}
+                    <div>
+                      <span className="block text-xs font-semibold text-[#071B3B] mb-1.5">
+                        File Attachment (Optional, up to 4 MB)
+                      </span>
+                      <label className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-dashed border-[#E8EDF4] hover:border-[#168BFF] cursor-pointer transition-colors">
+                        <div className="flex items-center gap-2.5 text-sm text-[#111827]/75 truncate">
+                          <Upload className="w-4 h-4 text-[#168BFF] shrink-0" />
+                          <span className="truncate">
+                            {uploading
+                              ? 'Uploading file...'
+                              : attachmentName || 'Attach brief, PDF, or reference visual'}
+                          </span>
+                        </div>
+                        <input
+                          type="file"
+                          onChange={handleFileUpload}
+                          className="sr-only"
+                          accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.mp4,.webm,.txt,.docx"
+                        />
+                        {attachmentName && (
+                          <Paperclip className="w-4 h-4 text-[#168BFF] shrink-0" />
+                        )}
+                      </label>
+                    </div>
+
+                    {errorMsg && (
+                      <p
+                        role="alert"
+                        className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-xl px-4 py-3"
+                      >
+                        {errorMsg}
+                      </p>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={submitting || uploading}
+                      className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-7 py-3.5 rounded-xl bg-[#071B3B] text-white text-sm font-semibold hover:bg-[#168BFF] transition-colors disabled:opacity-60"
+                    >
+                      {submitting ? 'Submitting Inquiry...' : 'Submit Inquiry'}
+                      <Send className="w-4 h-4" />
+                    </button>
+                  </form>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+};

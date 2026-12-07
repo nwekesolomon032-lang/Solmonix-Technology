@@ -1,0 +1,245 @@
+{
+  "entities": {
+    "Project": {
+      "title": "Project",
+      "description": "Portfolio project and case study entry managed through the admin dashboard.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 140, "pattern": "^[a-z0-9-]+$" },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Website Design",
+            "Website Development",
+            "Graphic Design",
+            "Logo & Branding",
+            "AI Automation",
+            "Data Analysis",
+            "Video Editing"
+          ]
+        },
+        "shortDescription": { "type": "string", "minLength": 10, "maxLength": 500 },
+        "thumbnailUrl": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "screenshots": { "type": "array", "description": "Up to 8 screenshot URLs" },
+        "videoUrl": { "type": "string", "maxLength": 1500 },
+        "liveUrl": { "type": "string", "maxLength": 1500 },
+        "clientIndustry": { "type": "string", "maxLength": 140 },
+        "isDemo": { "type": "boolean" },
+        "featured": { "type": "boolean" },
+        "published": { "type": "boolean" },
+        "overview": { "type": "string", "maxLength": 3000 },
+        "challenge": { "type": "string", "maxLength": 3000 },
+        "solution": { "type": "string", "maxLength": 3000 },
+        "outcome": { "type": "string", "maxLength": 3000 },
+        "tools": { "type": "array", "description": "Up to 15 tool names" },
+        "displayOrder": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "title",
+        "slug",
+        "category",
+        "shortDescription",
+        "thumbnailUrl",
+        "isDemo",
+        "featured",
+        "published",
+        "overview",
+        "challenge",
+        "solution",
+        "outcome",
+        "tools",
+        "displayOrder",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ClientInquiry": {
+      "title": "ClientInquiry",
+      "description": "Project inquiry submitted via the Contact page or Interactive Client Project Assistant.",
+      "type": "object",
+      "properties": {
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 5, "maxLength": 160 },
+        "phone": { "type": "string", "minLength": 5, "maxLength": 40 },
+        "businessName": { "type": "string", "maxLength": 140 },
+        "serviceRequired": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "budget": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "timeline": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "minLength": 5, "maxLength": 4000 },
+        "attachmentName": { "type": "string", "maxLength": 200 },
+        "attachmentUrl": { "type": "string", "maxLength": 1500 },
+        "source": { "type": "string", "enum": ["contact_form", "project_assistant"] },
+        "status": { "type": "string", "enum": ["New", "Contacted", "In Progress", "Completed", "Archived"] },
+        "notes": { "type": "string", "maxLength": 4000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "fullName",
+        "email",
+        "phone",
+        "businessName",
+        "serviceRequired",
+        "budget",
+        "timeline",
+        "description",
+        "attachmentName",
+        "attachmentUrl",
+        "source",
+        "status",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MediaItem": {
+      "title": "MediaItem",
+      "description": "Uploaded or registered portfolio media asset in the Admin Media Library.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": {
+          "type": "string",
+          "enum": ["Website Screenshots", "Graphic Designs", "Logos", "Videos", "Project Mockups", "Other"]
+        },
+        "url": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "mimeType": { "type": "string", "maxLength": 100 },
+        "sizeBytes": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "url", "mimeType", "sizeBytes", "createdAt"]
+    },
+    "Testimonial": {
+      "title": "Testimonial",
+      "description": "Client testimonial or editable placeholder slot managed from the Admin Dashboard.",
+      "type": "object",
+      "properties": {
+        "clientName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "role": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "company": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "quote": { "type": "string", "minLength": 5, "maxLength": 1200 },
+        "projectType": { "type": "string", "maxLength": 100 },
+        "isPlaceholder": { "type": "boolean" },
+        "published": { "type": "boolean" },
+        "displayOrder": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "clientName",
+        "role",
+        "company",
+        "quote",
+        "projectType",
+        "isPlaceholder",
+        "published",
+        "displayOrder",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WebsiteSettings": {
+      "title": "WebsiteSettings",
+      "description": "Editable website content, statistics, services copy, about copy, and contact info.",
+      "type": "object",
+      "properties": {
+        "heroLabel": { "type": "string", "maxLength": 120 },
+        "heroHeadline": { "type": "string", "maxLength": 240 },
+        "heroSubheadline": { "type": "string", "maxLength": 600 },
+        "availabilityText": { "type": "string", "maxLength": 160 },
+        "introHeadline": { "type": "string", "maxLength": 200 },
+        "introBody": { "type": "string", "maxLength": 1200 },
+        "aboutHeadline": { "type": "string", "maxLength": 200 },
+        "aboutBio": { "type": "string", "maxLength": 2500 },
+        "aboutPhilosophy": { "type": "string", "maxLength": 2000 },
+        "aboutApproach": { "type": "string", "maxLength": 2000 },
+        "founderPortraitUrl": { "type": "string", "maxLength": 1500 },
+        "toolsAndTech": { "type": "array", "description": "Up to 24 tools" },
+        "stats": { "type": "array", "description": "Up to 6 statistic blocks" },
+        "services": { "type": "array", "description": "Up to 10 service items" },
+        "contactEmail": { "type": "string", "maxLength": 160 },
+        "primaryPhone": { "type": "string", "maxLength": 40 },
+        "altPhone": { "type": "string", "maxLength": 40 },
+        "whatsappNumber": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "heroLabel",
+        "heroHeadline",
+        "heroSubheadline",
+        "availabilityText",
+        "introHeadline",
+        "introBody",
+        "aboutHeadline",
+        "aboutBio",
+        "aboutPhilosophy",
+        "aboutApproach",
+        "founderPortraitUrl",
+        "toolsAndTech",
+        "stats",
+        "services",
+        "contactEmail",
+        "primaryPhone",
+        "altPhone",
+        "whatsappNumber",
+        "updatedAt"
+      ]
+    },
+    "AdminActivity": {
+      "title": "AdminActivity",
+      "description": "Audit log of admin actions for the Admin Overview panel.",
+      "type": "object",
+      "properties": {
+        "action": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "target": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "actorEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["action", "target", "actorEmail", "createdAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized admin UID registry.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "role", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/Project" },
+      "description": "Portfolio projects; published projects are publicly readable, all CRUD restricted to admin."
+    },
+    "/inquiries/{inquiryId}": {
+      "schema": { "$ref": "#/entities/ClientInquiry" },
+      "description": "Client project inquiries; public create with strict New status validation, admin-only read/update/delete."
+    },
+    "/media/{mediaId}": {
+      "schema": { "$ref": "#/entities/MediaItem" },
+      "description": "Admin media library items; admin-only read and write."
+    },
+    "/testimonials/{testimonialId}": {
+      "schema": { "$ref": "#/entities/Testimonial" },
+      "description": "Client testimonials and editable placeholders; published items publicly readable, admin CRUD."
+    },
+    "/site_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/WebsiteSettings" },
+      "description": "Public website copy, statistics, services, and contact settings; public read, admin write."
+    },
+    "/activities/{activityId}": {
+      "schema": { "$ref": "#/entities/AdminActivity" },
+      "description": "Admin activity log; admin-only read and write."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authorized admin registry; admin-only read, no client self-promotion."
+    }
+  }
+}
