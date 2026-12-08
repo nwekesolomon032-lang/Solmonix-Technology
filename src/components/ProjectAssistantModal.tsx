@@ -18,6 +18,8 @@ import {
 } from '../data/defaults';
 import { useApp } from '../context/AppContext';
 import {
+  BackendUnavailableError,
+  extractReadableError,
   sendAssistantChat,
   submitClientInquiry,
   uploadFileToServer,
@@ -45,6 +47,7 @@ export const ProjectAssistantModal: React.FC = () => {
   const [timeline, setTimeline] = useState<string>('');
   const [attachmentName, setAttachmentName] = useState<string>('');
   const [attachmentUrl, setAttachmentUrl] = useState<string>('');
+  const [attachmentNotice, setAttachmentNotice] = useState<string>('');
   const [uploadingFile, setUploadingFile] = useState<boolean>(false);
   const [fullName, setFullName] = useState<string>('');
   const [email, setEmail] = useState<string>('');
@@ -96,6 +99,7 @@ export const ProjectAssistantModal: React.FC = () => {
     setTimeline('');
     setAttachmentName('');
     setAttachmentUrl('');
+    setAttachmentNotice('');
     setFullName('');
     setEmail('');
     setPhone('');
@@ -157,18 +161,29 @@ export const ProjectAssistantModal: React.FC = () => {
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
+    inputEl.value = '';
     if (!file) return;
     setValidationError('');
+    setAttachmentNotice('');
     setUploadingFile(true);
     try {
       const uploaded = await uploadFileToServer(file);
       setAttachmentName(uploaded.filename);
       setAttachmentUrl(uploaded.url);
     } catch (err) {
-      setValidationError(
-        err instanceof Error ? err.message : 'File upload failed.'
-      );
+      if (err instanceof BackendUnavailableError) {
+        setAttachmentName(file.name.slice(0, 120));
+        setAttachmentUrl('');
+        setAttachmentNotice(
+          `Attached "${file.name}" by name to your project brief. Direct binary upload requires the live Node server; you can still submit your brief or share large files directly via WhatsApp.`
+        );
+      } else {
+        setValidationError(
+          extractReadableError(err, 'File upload failed. Please try another file.')
+        );
+      }
     } finally {
       setUploadingFile(false);
     }
@@ -195,9 +210,10 @@ export const ProjectAssistantModal: React.FC = () => {
       setStep(9);
     } catch (err) {
       setValidationError(
-        err instanceof Error
-          ? err.message
-          : 'Could not submit your inquiry right now. Please try again.'
+        extractReadableError(
+          err,
+          'Could not submit your inquiry right now. Please try again.'
+        )
       );
     } finally {
       setSubmitting(false);
@@ -226,7 +242,7 @@ export const ProjectAssistantModal: React.FC = () => {
       setChatMessages([...nextHistory, { role: 'assistant', content: reply }]);
     } catch (err) {
       setChatError(
-        err instanceof Error ? err.message : 'AI advisor is currently unavailable.'
+        extractReadableError(err, 'AI advisor is currently unavailable.')
       );
     } finally {
       setChatLoading(false);
@@ -486,7 +502,7 @@ export const ProjectAssistantModal: React.FC = () => {
                   </h3>
                   <p className="text-sm text-[#111827]/70">
                     Attach a project brief, brand guide, wireframe, or sample visual
-                    (PNG, JPG, PDF, DOCX, MP4 up to 4 MB).
+                    (PNG, JPG, PDF, DOCX, MP4 up to 8 MB).
                   </p>
 
                   <label className="block border-2 border-dashed border-[#E8EDF4] hover:border-[#168BFF] rounded-xl p-6 text-center cursor-pointer transition-colors">
@@ -518,12 +534,19 @@ export const ProjectAssistantModal: React.FC = () => {
                         onClick={() => {
                           setAttachmentName('');
                           setAttachmentUrl('');
+                          setAttachmentNotice('');
                         }}
                         className="text-xs font-semibold text-red-600 hover:underline shrink-0"
                       >
                         Remove
                       </button>
                     </div>
+                  )}
+
+                  {attachmentNotice && (
+                    <p className="text-xs text-[#071B3B] bg-[#DCEEFF]/55 border border-[#168BFF]/25 rounded-xl px-4 py-2.5 leading-relaxed">
+                      {attachmentNotice}
+                    </p>
                   )}
                 </div>
               )}

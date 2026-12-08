@@ -165,7 +165,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   }, []);
 
   const navigate = useCallback((path: PageRoute) => {
-    if (window.location.pathname !== path) {
+    if (window.location.pathname !== path || window.location.hash) {
       window.history.pushState({}, '', path);
     }
     setCurrentPath(path);

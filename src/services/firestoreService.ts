@@ -221,9 +221,16 @@ export async function adminSaveProject(
   const isNew = !project.id;
   const projectId = (project.id || makeSafeId('proj')).replace(/[^a-zA-Z0-9_-]/g, '_');
   const path = `projects/${projectId}`;
+  const rawSlug = (project.slug.trim() || project.title.trim())
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 140);
+  const safeSlug = rawSlug.length >= 2 ? rawSlug : `project-${Date.now()}`;
+
   const cleanPayload = {
     title: project.title.trim().slice(0, 140),
-    slug: project.slug.trim().toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 140),
+    slug: safeSlug,
     category: project.category,
     shortDescription: project.shortDescription.trim().slice(0, 500),
     thumbnailUrl: project.thumbnailUrl.trim().slice(0, 1500),
@@ -556,16 +563,105 @@ export async function adminSeedInitialDatabase(actorEmail: string): Promise<void
 }
 
 // ---------------------------------------------------------------------------
-// File Upload & AI Assistant API Helpers
+// File Upload, Auth & AI Assistant API Helpers (Safe JSON Handling)
 // ---------------------------------------------------------------------------
+export class BackendUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'BackendUnavailableError';
+  }
+}
+
+export function extractReadableError(err: unknown, fallback: string): string {
+  if (!err) return fallback;
+  const raw = err instanceof Error ? err.message : String(err);
+  if (!raw) return fallback;
+
+  if (raw.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as { error?: string };
+      if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        if (parsed.error.toLowerCase().includes('missing or insufficient permissions')) {
+          return 'Permission denied by Cloud Firestore security rules. Verify your input length and admin Google connection.';
+        }
+        return parsed.error;
+      }
+    } catch {
+      // Not valid JSON, fall through
+    }
+  }
+  return raw;
+}
+
+const ALLOWED_UPLOAD_EXTENSIONS = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+  '.pdf',
+  '.mp4',
+  '.webm',
+  '.txt',
+  '.docx',
+]);
+
+export function validateUploadFileClient(file: File): string | null {
+  if (file.size <= 0) {
+    return 'Selected file is empty.';
+  }
+  if (file.size > 8 * 1024 * 1024) {
+    return 'File size must be 8 MB or smaller.';
+  }
+  const dotIdx = file.name.lastIndexOf('.');
+  const ext = dotIdx >= 0 ? file.name.slice(dotIdx).toLowerCase() : '';
+  if (ext && !ALLOWED_UPLOAD_EXTENSIONS.has(ext)) {
+    return 'Unsupported file format. Please upload PNG, JPG, WEBP, GIF, PDF, DOCX, TXT, MP4, or WEBM.';
+  }
+  return null;
+}
+
+async function safeParseJson<T extends { error?: string }>(
+  res: Response,
+  fallbackError: string
+): Promise<T> {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const rawText = await res.text();
+
+  let parsed: T | null = null;
+  if (rawText && (contentType.includes('application/json') || rawText.trim().startsWith('{'))) {
+    try {
+      parsed = JSON.parse(rawText) as T;
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (!parsed) {
+    if (res.status === 404 || res.status === 405 || rawText.toLowerCase().includes('could not be found') || rawText.trim().startsWith('<')) {
+      throw new BackendUnavailableError(
+        'This server endpoint is not active on this static host. Run the full-stack Node server to enable server uploads and AI chat.'
+      );
+    }
+    throw new Error(fallbackError);
+  }
+
+  if (!res.ok) {
+    throw new Error(parsed.error || fallbackError);
+  }
+
+  return parsed;
+}
+
 export async function uploadFileToServer(file: File): Promise<{
   url: string;
   filename: string;
   mimeType: string;
   sizeBytes: number;
 }> {
-  if (file.size > 8 * 1024 * 1024) {
-    throw new Error('File size must be 8 MB or smaller.');
+  const clientError = validateUploadFileClient(file);
+  if (clientError) {
+    throw new Error(clientError);
   }
 
   const base64 = await new Promise<string>((resolve, reject) => {
@@ -575,21 +671,30 @@ export async function uploadFileToServer(file: File): Promise<{
     reader.readAsDataURL(file);
   });
 
-  const res = await fetch('/api/upload', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      filename: file.name,
-      mimeType: file.type || 'application/octet-stream',
-      dataBase64: base64,
-    }),
-  });
-
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error || 'Upload failed.');
+  let res: Response;
+  try {
+    res = await fetch('/api/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        filename: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        dataBase64: base64,
+      }),
+    });
+  } catch {
+    throw new BackendUnavailableError(
+      'Unable to reach the upload server. Please check your connection or continue without uploading.'
+    );
   }
-  return data;
+
+  return safeParseJson<{
+    url: string;
+    filename: string;
+    mimeType: string;
+    sizeBytes: number;
+    error?: string;
+  }>(res, 'File upload failed.');
 }
 
 export async function loginCmsWithPassword(password: string): Promise<{
@@ -597,16 +702,22 @@ export async function loginCmsWithPassword(password: string): Promise<{
   expiresAt: number;
   envManaged: boolean;
 }> {
-  const res = await fetch('/api/admin/login', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password }),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || 'Unable to unlock CMS.');
+  let res: Response;
+  try {
+    res = await fetch('/api/admin/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    });
+  } catch {
+    throw new Error('Cannot reach authentication server. Please verify the app server is running.');
   }
-  return data;
+  return safeParseJson<{
+    token: string;
+    expiresAt: number;
+    envManaged: boolean;
+    error?: string;
+  }>(res, 'Unable to unlock CMS.');
 }
 
 export async function changeCmsPassword(
@@ -614,33 +725,44 @@ export async function changeCmsPassword(
   currentPassword: string,
   newPassword: string
 ): Promise<{ ok: boolean; token: string; expiresAt: number }> {
-  const res = await fetch('/api/admin/change-password', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({ currentPassword, newPassword }),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || 'Unable to update CMS password.');
+  let res: Response;
+  try {
+    res = await fetch('/api/admin/change-password', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
+  } catch {
+    throw new Error('Cannot reach authentication server right now.');
   }
-  return data;
+  return safeParseJson<{
+    ok: boolean;
+    token: string;
+    expiresAt: number;
+    error?: string;
+  }>(res, 'Unable to update CMS password.');
 }
 
 export async function sendAssistantChat(
   messages: { role: 'user' | 'assistant'; content: string }[],
   context?: { service?: string; businessName?: string; budget?: string; timeline?: string }
 ): Promise<string> {
-  const res = await fetch('/api/assistant/chat', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ messages, context }),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error || 'Assistant unavailable right now.');
+  let res: Response;
+  try {
+    res = await fetch('/api/assistant/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages, context }),
+    });
+  } catch {
+    throw new Error('Unable to reach AI Advisor right now. You can continue using the guided steps.');
   }
+  const data = await safeParseJson<{ reply: string; error?: string }>(
+    res,
+    'AI Advisor is unavailable right now.'
+  );
   return data.reply;
 }

@@ -17,6 +17,8 @@ import {
 } from '../data/defaults';
 import { useApp } from '../context/AppContext';
 import {
+  BackendUnavailableError,
+  extractReadableError,
   submitClientInquiry,
   uploadFileToServer,
 } from '../services/firestoreService';
@@ -36,6 +38,7 @@ export const ContactPage: React.FC = () => {
   const [description, setDescription] = useState('');
   const [attachmentName, setAttachmentName] = useState('');
   const [attachmentUrl, setAttachmentUrl] = useState('');
+  const [attachmentNotice, setAttachmentNotice] = useState('');
   const [uploading, setUploading] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
@@ -48,18 +51,29 @@ export const ContactPage: React.FC = () => {
   )}`;
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
+    inputEl.value = '';
     if (!file) return;
     setErrorMsg('');
+    setAttachmentNotice('');
     setUploading(true);
     try {
       const uploaded = await uploadFileToServer(file);
       setAttachmentName(uploaded.filename);
       setAttachmentUrl(uploaded.url);
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Failed to upload attachment.'
-      );
+      if (err instanceof BackendUnavailableError) {
+        setAttachmentName(file.name.slice(0, 120));
+        setAttachmentUrl('');
+        setAttachmentNotice(
+          `Attached "${file.name}" by name for your brief. File binary upload requires the live Node server; you can still submit your brief or share files via WhatsApp.`
+        );
+      } else {
+        setErrorMsg(
+          extractReadableError(err, 'Failed to upload attachment.')
+        );
+      }
     } finally {
       setUploading(false);
     }
@@ -109,11 +123,13 @@ export const ContactPage: React.FC = () => {
       setDescription('');
       setAttachmentName('');
       setAttachmentUrl('');
+      setAttachmentNotice('');
     } catch (err) {
       setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'Could not submit inquiry right now. Please try again.'
+        extractReadableError(
+          err,
+          'Could not submit inquiry right now. Please try again.'
+        )
       );
     } finally {
       setSubmitting(false);
@@ -431,27 +447,47 @@ export const ContactPage: React.FC = () => {
                     {/* File Attachment */}
                     <div>
                       <span className="block text-xs font-semibold text-[#071B3B] mb-1.5">
-                        File Attachment (Optional, up to 4 MB)
+                        File Attachment (Optional, up to 8 MB)
                       </span>
-                      <label className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-dashed border-[#E8EDF4] hover:border-[#168BFF] cursor-pointer transition-colors">
-                        <div className="flex items-center gap-2.5 text-sm text-[#111827]/75 truncate">
-                          <Upload className="w-4 h-4 text-[#168BFF] shrink-0" />
-                          <span className="truncate">
-                            {uploading
-                              ? 'Uploading file...'
-                              : attachmentName || 'Attach brief, PDF, or reference visual'}
-                          </span>
-                        </div>
-                        <input
-                          type="file"
-                          onChange={handleFileUpload}
-                          className="sr-only"
-                          accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.mp4,.webm,.txt,.docx"
-                        />
+                      <div className="flex items-center gap-2">
+                        <label className="flex-1 flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-dashed border-[#E8EDF4] hover:border-[#168BFF] cursor-pointer transition-colors min-w-0">
+                          <div className="flex items-center gap-2.5 text-sm text-[#111827]/75 truncate">
+                            <Upload className="w-4 h-4 text-[#168BFF] shrink-0" />
+                            <span className="truncate">
+                              {uploading
+                                ? 'Uploading file...'
+                                : attachmentName || 'Attach brief, PDF, or reference visual'}
+                            </span>
+                          </div>
+                          <input
+                            type="file"
+                            onChange={handleFileUpload}
+                            className="sr-only"
+                            accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.mp4,.webm,.txt,.docx"
+                          />
+                          {attachmentName && (
+                            <Paperclip className="w-4 h-4 text-[#168BFF] shrink-0" />
+                          )}
+                        </label>
                         {attachmentName && (
-                          <Paperclip className="w-4 h-4 text-[#168BFF] shrink-0" />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAttachmentName('');
+                              setAttachmentUrl('');
+                              setAttachmentNotice('');
+                            }}
+                            className="px-3 py-3 rounded-xl border border-[#E8EDF4] text-xs font-semibold text-red-600 hover:bg-red-50 shrink-0"
+                          >
+                            Remove
+                          </button>
                         )}
-                      </label>
+                      </div>
+                      {attachmentNotice && (
+                        <p className="mt-2 text-xs text-[#071B3B] bg-[#DCEEFF]/55 border border-[#168BFF]/25 rounded-xl px-4 py-2.5 leading-relaxed">
+                          {attachmentNotice}
+                        </p>
+                      )}
                     </div>
 
                     {errorMsg && (

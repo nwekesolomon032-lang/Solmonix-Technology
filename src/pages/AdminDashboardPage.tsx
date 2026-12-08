@@ -21,6 +21,7 @@ import {
   Lock,
   Mail,
   MessageSquare,
+  Paperclip,
   Plus,
   RefreshCw,
   Save,
@@ -52,6 +53,7 @@ import {
   adminSeedInitialDatabase,
   adminUpdateInquiry,
   changeCmsPassword,
+  extractReadableError,
   loginCmsWithPassword,
   uploadFileToServer,
 } from '../services/firestoreService';
@@ -275,7 +277,7 @@ export const AdminDashboardPage: React.FC = () => {
     } catch (err) {
       setBannerMessage({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to load Firestore records.',
+        text: extractReadableError(err, 'Failed to load Firestore records.'),
       });
     } finally {
       setLoadingAdminData(false);
@@ -300,7 +302,7 @@ export const AdminDashboardPage: React.FC = () => {
       setLoginPassword('');
     } catch (err) {
       setLoginError(
-        err instanceof Error ? err.message : 'Unable to unlock CMS.'
+        extractReadableError(err, 'Unable to unlock CMS.')
       );
     } finally {
       setUnlocking(false);
@@ -360,7 +362,7 @@ export const AdminDashboardPage: React.FC = () => {
     } catch (err) {
       setBannerMessage({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Initialization failed.',
+        text: extractReadableError(err, 'Initialization failed.'),
       });
     } finally {
       setSeeding(false);
@@ -411,7 +413,7 @@ export const AdminDashboardPage: React.FC = () => {
     } catch (err) {
       setBannerMessage({
         type: 'error',
-        text: err instanceof Error ? err.message : 'File upload failed.',
+        text: extractReadableError(err, 'File upload failed.'),
       });
     } finally {
       setUploadingProjectImage(false);
@@ -429,12 +431,50 @@ export const AdminDashboardPage: React.FC = () => {
 
   const handleSaveProject = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!projectForm.thumbnailUrl.trim()) {
+    const cleanTitle = projectForm.title.trim();
+    const cleanShortDesc = projectForm.shortDescription.trim();
+    const cleanThumb = projectForm.thumbnailUrl.trim();
+    let normalizedLiveUrl = projectForm.liveUrl.trim();
+
+    if (cleanTitle.length < 2) {
+      setBannerMessage({
+        type: 'error',
+        text: 'Project title must be at least 2 characters.',
+      });
+      return;
+    }
+    if (!cleanThumb) {
       setBannerMessage({
         type: 'error',
         text: 'Please upload a website screenshot or preview image before publishing.',
       });
       return;
+    }
+    if (cleanThumb.length > 1500) {
+      setBannerMessage({
+        type: 'error',
+        text: 'Image URL is too long (maximum 1500 characters). Please upload the image file instead.',
+      });
+      return;
+    }
+    if (cleanShortDesc.length < 10) {
+      setBannerMessage({
+        type: 'error',
+        text: 'Tagline / Key Highlight must be at least 10 characters.',
+      });
+      return;
+    }
+    if (normalizedLiveUrl) {
+      if (/^(javascript|data|vbscript):/i.test(normalizedLiveUrl)) {
+        setBannerMessage({
+          type: 'error',
+          text: 'Please provide a valid https:// or http:// live project URL.',
+        });
+        return;
+      }
+      if (!/^https?:\/\//i.test(normalizedLiveUrl)) {
+        normalizedLiveUrl = `https://${normalizedLiveUrl}`;
+      }
     }
 
     setSavingProject(true);
@@ -443,10 +483,12 @@ export const AdminDashboardPage: React.FC = () => {
     try {
       const computedSlug =
         projectForm.slug.trim() ||
-        projectForm.title
+        cleanTitle
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, '-')
           .replace(/^-|-$/g, '');
+      const safeSlug =
+        computedSlug.length >= 2 ? computedSlug : `project-${Date.now()}`;
       const parsedTools = toolsInput
         .split(',')
         .map((t) => t.trim())
@@ -457,19 +499,20 @@ export const AdminDashboardPage: React.FC = () => {
         .filter(Boolean);
 
       const finalScreenshots =
-        parsedScreenshots.length > 0
-          ? parsedScreenshots
-          : [projectForm.thumbnailUrl.trim()];
+        parsedScreenshots.length > 0 ? parsedScreenshots : [cleanThumb];
 
       const payload: Omit<ProjectItem, 'id' | 'createdAt' | 'updatedAt'> & {
         id?: string;
       } = {
         ...projectForm,
-        slug: computedSlug || `project-${Date.now()}`,
+        title: cleanTitle,
+        shortDescription: cleanShortDesc,
+        thumbnailUrl: cleanThumb,
+        liveUrl: normalizedLiveUrl,
+        slug: safeSlug,
         tools: parsedTools,
         screenshots: finalScreenshots,
-        overview:
-          projectForm.overview.trim() || projectForm.shortDescription.trim(),
+        overview: projectForm.overview.trim() || cleanShortDesc,
       };
 
       if (isAdmin) {
@@ -510,7 +553,7 @@ export const AdminDashboardPage: React.FC = () => {
     } catch (err) {
       setBannerMessage({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to save project.',
+        text: extractReadableError(err, 'Failed to save project.'),
       });
     } finally {
       setSavingProject(false);
@@ -544,7 +587,7 @@ export const AdminDashboardPage: React.FC = () => {
     } catch (err) {
       setBannerMessage({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Could not update status.',
+        text: extractReadableError(err, 'Could not update status.'),
       });
     }
   };
@@ -565,7 +608,7 @@ export const AdminDashboardPage: React.FC = () => {
     } catch (err) {
       setBannerMessage({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to delete project.',
+        text: extractReadableError(err, 'Failed to delete project.'),
       });
     }
   };
@@ -600,7 +643,7 @@ export const AdminDashboardPage: React.FC = () => {
     } catch (err) {
       setBannerMessage({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to update inquiry.',
+        text: extractReadableError(err, 'Failed to update inquiry.'),
       });
     } finally {
       setSavingInquiry(false);
@@ -620,14 +663,16 @@ export const AdminDashboardPage: React.FC = () => {
     } catch (err) {
       setBannerMessage({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to delete inquiry.',
+        text: extractReadableError(err, 'Failed to delete inquiry.'),
       });
     }
   };
 
   // Media Handlers
   const handleMediaFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
+    inputEl.value = '';
     if (!file) return;
     setMediaUploading(true);
     setBannerMessage(null);
@@ -666,7 +711,7 @@ export const AdminDashboardPage: React.FC = () => {
     } catch (err) {
       setBannerMessage({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Media upload failed.',
+        text: extractReadableError(err, 'Media upload failed.'),
       });
     } finally {
       setMediaUploading(false);
@@ -685,7 +730,7 @@ export const AdminDashboardPage: React.FC = () => {
     } catch (err) {
       setBannerMessage({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to delete media.',
+        text: extractReadableError(err, 'Failed to delete media.'),
       });
     }
   };
@@ -712,7 +757,7 @@ export const AdminDashboardPage: React.FC = () => {
     } catch (err) {
       setBannerMessage({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to save settings.',
+        text: extractReadableError(err, 'Failed to save settings.'),
       });
     } finally {
       setSavingSettings(false);
@@ -722,6 +767,18 @@ export const AdminDashboardPage: React.FC = () => {
   const handleSaveTestimonial = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingTestimonial) return;
+    if (
+      editingTestimonial.clientName.trim().length < 2 ||
+      editingTestimonial.role.trim().length < 2 ||
+      editingTestimonial.company.trim().length < 1 ||
+      editingTestimonial.quote.trim().length < 5
+    ) {
+      setBannerMessage({
+        type: 'error',
+        text: 'Please provide client name, role, company, and a quote of at least 5 characters.',
+      });
+      return;
+    }
     try {
       if (isAdmin) {
         await adminSaveTestimonial(editingTestimonial, actorEmail);
@@ -753,7 +810,7 @@ export const AdminDashboardPage: React.FC = () => {
     } catch (err) {
       setBannerMessage({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to save testimonial.',
+        text: extractReadableError(err, 'Failed to save testimonial.'),
       });
     }
   };
@@ -771,7 +828,7 @@ export const AdminDashboardPage: React.FC = () => {
     } catch (err) {
       setBannerMessage({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to delete testimonial.',
+        text: extractReadableError(err, 'Failed to delete testimonial.'),
       });
     }
   };
@@ -811,7 +868,7 @@ export const AdminDashboardPage: React.FC = () => {
     } catch (err) {
       setBannerMessage({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to update password.',
+        text: extractReadableError(err, 'Failed to update password.'),
       });
     } finally {
       setChangingPwd(false);
@@ -1347,6 +1404,30 @@ export const AdminDashboardPage: React.FC = () => {
                               </p>
                             </div>
 
+                            {selectedInquiry.attachmentName && (
+                              <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#DCEEFF]/40 border border-[#168BFF]/25 text-xs">
+                                <div className="flex items-center gap-2 text-[#071B3B] font-medium truncate">
+                                  <Paperclip className="w-4 h-4 text-[#168BFF] shrink-0" />
+                                  <span className="truncate">
+                                    Attachment: {selectedInquiry.attachmentName}
+                                  </span>
+                                </div>
+                                {selectedInquiry.attachmentUrl &&
+                                  (/^https?:\/\//i.test(selectedInquiry.attachmentUrl) ||
+                                    selectedInquiry.attachmentUrl.startsWith('/uploads/')) && (
+                                    <a
+                                      href={selectedInquiry.attachmentUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 font-semibold text-[#168BFF] hover:underline shrink-0"
+                                    >
+                                      Open File
+                                      <ExternalLink className="w-3.5 h-3.5" />
+                                    </a>
+                                  )}
+                              </div>
+                            )}
+
                             <div className="flex flex-wrap gap-3">
                               <a
                                 href={`https://wa.me/${selectedInquiry.phone.replace(/\D/g, '')}?text=${encodeURIComponent(
@@ -1574,6 +1655,8 @@ export const AdminDashboardPage: React.FC = () => {
                     <input
                       type="text"
                       required
+                      minLength={2}
+                      maxLength={140}
                       value={projectForm.title}
                       onChange={(e) =>
                         setProjectForm({ ...projectForm, title: e.target.value })
@@ -1676,6 +1759,7 @@ export const AdminDashboardPage: React.FC = () => {
                               accept="image/png,image/jpeg,image/webp,image/gif"
                               onChange={(e) => {
                                 const f = e.target.files?.[0];
+                                e.target.value = '';
                                 if (f) uploadProjectFile(f, 'thumbnail');
                               }}
                             />
@@ -1724,6 +1808,7 @@ export const AdminDashboardPage: React.FC = () => {
                           accept="image/png,image/jpeg,image/webp,image/gif"
                           onChange={(e) => {
                             const f = e.target.files?.[0];
+                            e.target.value = '';
                             if (f) uploadProjectFile(f, 'thumbnail');
                           }}
                         />
@@ -1747,11 +1832,13 @@ export const AdminDashboardPage: React.FC = () => {
                 {/* Tagline / Key Highlight */}
                 <div>
                   <label className="block text-xs font-semibold text-[#071B3B] mb-1.5">
-                    Tagline / Key Highlight *
+                    Tagline / Key Highlight * (min 10 characters)
                   </label>
                   <input
                     type="text"
                     required
+                    minLength={10}
+                    maxLength={500}
                     value={projectForm.shortDescription}
                     onChange={(e) =>
                       setProjectForm({
@@ -1787,12 +1874,12 @@ export const AdminDashboardPage: React.FC = () => {
                       Live Project URL (Optional)
                     </label>
                     <input
-                      type="url"
+                      type="text"
                       value={projectForm.liveUrl}
                       onChange={(e) =>
                         setProjectForm({ ...projectForm, liveUrl: e.target.value })
                       }
-                      placeholder="https://..."
+                      placeholder="https://example.com"
                       className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm"
                     />
                   </div>
@@ -1819,6 +1906,7 @@ export const AdminDashboardPage: React.FC = () => {
                           accept="video/mp4,video/webm"
                           onChange={(e) => {
                             const f = e.target.files?.[0];
+                            e.target.value = '';
                             if (f) uploadProjectFile(f, 'video');
                           }}
                         />
@@ -2315,7 +2403,9 @@ export const AdminDashboardPage: React.FC = () => {
                             accept="image/*"
                             className="sr-only"
                             onChange={async (e) => {
-                              const file = e.target.files?.[0];
+                              const inputEl = e.target;
+                              const file = inputEl.files?.[0];
+                              inputEl.value = '';
                               if (!file) return;
                               try {
                                 const up = await uploadFileToServer(file);
@@ -2330,10 +2420,7 @@ export const AdminDashboardPage: React.FC = () => {
                               } catch (err) {
                                 setBannerMessage({
                                   type: 'error',
-                                  text:
-                                    err instanceof Error
-                                      ? err.message
-                                      : 'Portrait upload failed.',
+                                  text: extractReadableError(err, 'Portrait upload failed.'),
                                 });
                               }
                             }}
@@ -2433,6 +2520,8 @@ export const AdminDashboardPage: React.FC = () => {
                           <input
                             type="text"
                             required
+                            minLength={2}
+                            maxLength={120}
                             placeholder="Client Name *"
                             value={editingTestimonial.clientName}
                             onChange={(e) =>
@@ -2446,6 +2535,8 @@ export const AdminDashboardPage: React.FC = () => {
                           <input
                             type="text"
                             required
+                            minLength={2}
+                            maxLength={120}
                             placeholder="Role *"
                             value={editingTestimonial.role}
                             onChange={(e) =>
@@ -2459,6 +2550,8 @@ export const AdminDashboardPage: React.FC = () => {
                           <input
                             type="text"
                             required
+                            minLength={1}
+                            maxLength={120}
                             placeholder="Company *"
                             value={editingTestimonial.company}
                             onChange={(e) =>
@@ -2473,6 +2566,8 @@ export const AdminDashboardPage: React.FC = () => {
                         <textarea
                           rows={3}
                           required
+                          minLength={5}
+                          maxLength={1200}
                           placeholder="Client testimonial quote *"
                           value={editingTestimonial.quote}
                           onChange={(e) =>

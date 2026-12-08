@@ -421,10 +421,55 @@ async function startServer() {
       return res.json({ reply });
     } catch (error) {
       console.error('Gemini assistant error:', error);
-      const message = error instanceof Error ? error.message : 'Assistant request failed.';
-      return res.status(500).json({ error: message });
+      let friendly = 'Assistant request failed. You can continue using the guided steps.';
+      if (error instanceof Error && error.message) {
+        const raw = error.message.trim();
+        if (raw.startsWith('{')) {
+          try {
+            const parsed = JSON.parse(raw) as {
+              error?: { code?: number; message?: string; status?: string };
+            };
+            if (parsed.error?.code === 503 || parsed.error?.status === 'UNAVAILABLE') {
+              friendly =
+                'AI Advisor is experiencing temporary high demand. Please try again in a moment, or continue directly with the guided project steps.';
+            } else if (parsed.error?.message) {
+              friendly = parsed.error.message;
+            }
+          } catch {
+            friendly = raw;
+          }
+        } else {
+          friendly = raw;
+        }
+      }
+      return res.status(503).json({ error: friendly });
     }
   });
+
+  // Ensure unknown /api/* routes return JSON instead of HTML fallback
+  app.all('/api/*', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  // Ensure malformed JSON or payload-too-large errors on /api/* return clean JSON
+  app.use(
+    (
+      err: { status?: number; type?: string; message?: string },
+      req: Request,
+      res: Response,
+      next: express.NextFunction
+    ) => {
+      if (req.path.startsWith('/api/')) {
+        const status = err.status || (err.type === 'entity.too.large' ? 413 : 400);
+        const msg =
+          err.type === 'entity.too.large'
+            ? 'Uploaded payload exceeds server limit (maximum 8 MB).'
+            : 'Invalid request payload.';
+        return res.status(status).json({ error: msg });
+      }
+      return next(err);
+    }
+  );
 
   if (!isProd) {
     const vite = await createViteServer({
