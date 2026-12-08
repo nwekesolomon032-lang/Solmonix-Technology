@@ -621,7 +621,7 @@ export function validateUploadFileClient(file: File): string | null {
   return null;
 }
 
-async function safeParseJson<T extends { error?: string }>(
+async function safeParseJson<T extends { error?: string; code?: string }>(
   res: Response,
   fallbackError: string
 ): Promise<T> {
@@ -644,6 +644,12 @@ async function safeParseJson<T extends { error?: string }>(
       );
     }
     throw new Error(fallbackError);
+  }
+
+  if (parsed.code === 'READONLY_STORAGE') {
+    throw new BackendUnavailableError(
+      parsed.error || 'Direct disk upload is unavailable on read-only serverless hosting.'
+    );
   }
 
   if (!res.ok) {
@@ -724,7 +730,7 @@ export async function changeCmsPassword(
   token: string,
   currentPassword: string,
   newPassword: string
-): Promise<{ ok: boolean; token: string; expiresAt: number }> {
+): Promise<{ ok: boolean; token: string; expiresAt: number; ephemeral?: boolean }> {
   let res: Response;
   try {
     res = await fetch('/api/admin/change-password', {
@@ -742,7 +748,9 @@ export async function changeCmsPassword(
     ok: boolean;
     token: string;
     expiresAt: number;
+    ephemeral?: boolean;
     error?: string;
+    code?: string;
   }>(res, 'Unable to update CMS password.');
 }
 

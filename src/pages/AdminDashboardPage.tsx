@@ -52,6 +52,7 @@ import {
   adminSaveTestimonial,
   adminSeedInitialDatabase,
   adminUpdateInquiry,
+  BackendUnavailableError,
   changeCmsPassword,
   extractReadableError,
   loginCmsWithPassword,
@@ -411,6 +412,9 @@ export const AdminDashboardPage: React.FC = () => {
         text: `Uploaded ${uploaded.filename} successfully.`,
       });
     } catch (err) {
+      if (err instanceof BackendUnavailableError && target === 'thumbnail') {
+        setShowManualImageUrl(true);
+      }
       setBannerMessage({
         type: 'error',
         text: extractReadableError(err, 'File upload failed.'),
@@ -863,7 +867,9 @@ export const AdminDashboardPage: React.FC = () => {
       setConfirmPwd('');
       setBannerMessage({
         type: 'success',
-        text: 'CMS login password updated securely.',
+        text: res.ephemeral
+          ? 'CMS login password updated for the active serverless container. To persist permanently across serverless restarts, set ADMIN_PASSCODE in your hosting environment variables.'
+          : 'CMS login password updated securely.',
       });
     } catch (err) {
       setBannerMessage({
