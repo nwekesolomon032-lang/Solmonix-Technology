@@ -147,30 +147,100 @@ export interface CreateInquiryPayload {
   source: 'contact_form' | 'project_assistant';
 }
 
+class InquiryTimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'InquiryTimeoutError';
+  }
+}
+
+function sanitizeAttachmentUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim().slice(0, 1500);
+  if (!trimmed) return '';
+  if (
+    trimmed.startsWith('/uploads/') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://')
+  ) {
+    return trimmed;
+  }
+  return '';
+}
+
 export async function submitClientInquiry(payload: CreateInquiryPayload): Promise<string> {
+  const fullName = payload.fullName.trim().slice(0, 120);
+  const email = payload.email.trim().slice(0, 160);
+  const phone = payload.phone.trim().slice(0, 40);
+  const businessName = payload.businessName.trim().slice(0, 140);
+  const serviceRequired = payload.serviceRequired.trim().slice(0, 80);
+  const budget = payload.budget.trim().slice(0, 80);
+  const timeline = payload.timeline.trim().slice(0, 80);
+  const description = payload.description.trim().slice(0, 4000);
+  const attachmentName = payload.attachmentName.trim().slice(0, 200);
+  const attachmentUrl = sanitizeAttachmentUrl(payload.attachmentUrl || '');
+
+  if (fullName.length < 2) {
+    throw new Error('Please enter your full name (at least 2 characters).');
+  }
+  if (email.length < 5 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Error('Please enter a valid email address.');
+  }
+  if (phone.length < 5 || phone.replace(/\D/g, '').length < 7) {
+    throw new Error('Please enter a valid telephone or WhatsApp number (at least 7 digits).');
+  }
+  if (serviceRequired.length < 2) {
+    throw new Error('Please select a service for your project.');
+  }
+  if (!budget || !timeline) {
+    throw new Error('Please choose an estimated budget and timeline.');
+  }
+  if (description.length < 10) {
+    throw new Error('Please describe your project requirements (at least 10 characters).');
+  }
+
   const inquiryId = makeSafeId('inq');
   const path = `inquiries/${inquiryId}`;
+
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
   try {
-    await setDoc(doc(db, 'inquiries', inquiryId), {
-      fullName: payload.fullName.trim().slice(0, 120),
-      email: payload.email.trim().slice(0, 160),
-      phone: payload.phone.trim().slice(0, 40),
-      businessName: payload.businessName.trim().slice(0, 140),
-      serviceRequired: payload.serviceRequired.trim().slice(0, 80),
-      budget: payload.budget.trim().slice(0, 80),
-      timeline: payload.timeline.trim().slice(0, 80),
-      description: payload.description.trim().slice(0, 4000),
-      attachmentName: payload.attachmentName.trim().slice(0, 200),
-      attachmentUrl: payload.attachmentUrl.trim().slice(0, 1500),
+    const writePromise = setDoc(doc(db, 'inquiries', inquiryId), {
+      fullName,
+      email,
+      phone,
+      businessName,
+      serviceRequired,
+      budget,
+      timeline,
+      description,
+      attachmentName,
+      attachmentUrl,
       source: payload.source,
       status: 'New',
       notes: '',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timeoutId = setTimeout(() => {
+        reject(
+          new InquiryTimeoutError(
+            'Connection timed out while saving your inquiry. Please check your network and try again, or send your brief directly via WhatsApp.'
+          )
+        );
+      }, 15000);
+    });
+
+    await Promise.race([writePromise, timeoutPromise]);
     return inquiryId;
   } catch (error) {
+    if (error instanceof InquiryTimeoutError) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.CREATE, path);
+    throw error;
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
   }
 }
 

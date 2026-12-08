@@ -421,13 +421,33 @@ export function registerApiRoutes(app: Express): void {
         .map((m) => `${m.role === 'user' ? 'Client' : 'Assistant'}: ${m.content}`)
         .join('\n\n');
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `${conversationPrompt}\n\nRespond to the client's latest message clearly and helpfully.`,
-        config: {
-          systemInstruction: SOLMONIX_SYSTEM_INSTRUCTION + contextNote,
-        },
-      });
+      const promptText = `${conversationPrompt}\n\nRespond to the client's latest message clearly and helpfully.`;
+      const systemInstruction = SOLMONIX_SYSTEM_INSTRUCTION + contextNote;
+
+      let response;
+      try {
+        response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: promptText,
+          config: { systemInstruction },
+        });
+      } catch (primaryErr) {
+        const msg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+        const isTransient =
+          msg.includes('503') ||
+          msg.includes('UNAVAILABLE') ||
+          msg.includes('429') ||
+          msg.toLowerCase().includes('high demand') ||
+          msg.toLowerCase().includes('overloaded');
+        if (!isTransient) {
+          throw primaryErr;
+        }
+        response = await ai.models.generateContent({
+          model: 'gemini-3.1-flash-lite',
+          contents: promptText,
+          config: { systemInstruction },
+        });
+      }
 
       const reply = response.text?.trim();
       if (!reply) {
