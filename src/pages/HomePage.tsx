@@ -5,6 +5,7 @@ import {
   BarChart3,
   Bot,
   Code2,
+  ExternalLink,
   Film,
   Layers,
   Layout,
@@ -53,7 +54,7 @@ export const HomePage: React.FC = () => {
     openCaseStudy,
   } = useApp();
 
-  const featuredProjects = projects.filter((p) => p.featured).slice(0, 4);
+  const featuredProjects = projects.filter((p) => p.featured).slice(0, 6);
 
   return (
     <div>
@@ -305,60 +306,82 @@ export const HomePage: React.FC = () => {
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-            {featuredProjects.map((project) => (
-              <article
-                key={project.id}
-                className="group rounded-2xl border border-[#E8EDF4] bg-white overflow-hidden flex flex-col justify-between hover:border-[#168BFF]/50 transition-colors"
-              >
-                <div>
-                  <button
-                    type="button"
-                    onClick={() => openCaseStudy(project)}
-                    className="block w-full aspect-[16/10] bg-[#071B3B] overflow-hidden text-left"
-                  >
-                    <SafeImage
-                      src={project.thumbnailUrl}
-                      alt={project.title}
-                      className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
-                      fallbackTitle={project.title}
-                    />
-                  </button>
-                  <div className="p-7">
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-[#111827]/60 mb-2">
-                      <span className="font-semibold text-[#168BFF]">
-                        {project.category}
-                      </span>
-                      {project.isDemo && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span>Demo Case Study</span>
-                        </>
-                      )}
+            {featuredProjects.map((project, idx) => {
+              const isFlagshipSpan =
+                featuredProjects.length % 2 === 1 && idx === 0;
+              const hasValidLiveUrl =
+                Boolean(project.liveUrl) &&
+                /^https?:\/\//i.test(project.liveUrl.trim());
+              return (
+                <article
+                  key={project.id}
+                  className={`group rounded-2xl border border-[#E8EDF4] bg-white overflow-hidden flex flex-col justify-between hover:border-[#168BFF]/50 transition-colors ${
+                    isFlagshipSpan ? 'md:col-span-2' : ''
+                  }`}
+                >
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => openCaseStudy(project)}
+                      className={`block w-full bg-[#071B3B] overflow-hidden text-left ${
+                        isFlagshipSpan ? 'aspect-[16/8.5]' : 'aspect-[16/10]'
+                      }`}
+                    >
+                      <SafeImage
+                        src={project.thumbnailUrl}
+                        alt={project.title}
+                        className="w-full h-full object-cover object-top group-hover:scale-[1.02] transition-transform duration-300"
+                        fallbackTitle={project.title}
+                      />
+                    </button>
+                    <div className="p-7">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-[#111827]/60 mb-2">
+                        <span className="font-semibold text-[#168BFF]">
+                          {project.category}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {project.isDemo ? 'Demo Case Study' : 'Completed Work'}
+                        </span>
+                      </div>
+                      <h3 className="text-xl font-bold text-[#071B3B] mb-2.5">
+                        {project.title}
+                      </h3>
+                      <p className="text-sm text-[#111827]/75 leading-relaxed">
+                        {project.shortDescription}
+                      </p>
                     </div>
-                    <h3 className="text-xl font-bold text-[#071B3B] mb-2.5">
-                      {project.title}
-                    </h3>
-                    <p className="text-sm text-[#111827]/75 leading-relaxed">
-                      {project.shortDescription}
-                    </p>
                   </div>
-                </div>
 
-                <div className="px-7 pb-6 pt-3 border-t border-[#E8EDF4] flex items-center justify-between">
-                  <span className="text-xs text-[#111827]/55 truncate pr-4">
-                    {project.tools.slice(0, 3).join(' · ')}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => openCaseStudy(project)}
-                    className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#071B3B] hover:text-[#168BFF] transition-colors whitespace-nowrap shrink-0"
-                  >
-                    View Project
-                    <ArrowUpRight className="w-4 h-4" />
-                  </button>
-                </div>
-              </article>
-            ))}
+                  <div className="px-7 pb-6 pt-3 border-t border-[#E8EDF4] flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-xs text-[#111827]/55 truncate pr-4">
+                      {project.tools.slice(0, 3).join(' · ')}
+                    </span>
+                    <div className="flex items-center gap-4 shrink-0">
+                      {hasValidLiveUrl && (
+                        <a
+                          href={project.liveUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-[#168BFF] hover:text-[#071B3B] transition-colors whitespace-nowrap"
+                        >
+                          Live Site
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => openCaseStudy(project)}
+                        className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#071B3B] hover:text-[#168BFF] transition-colors whitespace-nowrap"
+                      >
+                        View Project
+                        <ArrowUpRight className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
           </div>
         </div>
       </section>

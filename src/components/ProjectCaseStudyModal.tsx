@@ -84,14 +84,10 @@ export const ProjectCaseStudyModal: React.FC<ProjectCaseStudyModalProps> = ({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs text-[#111827]/65 mb-1.5">
               <span className="font-semibold text-[#168BFF]">{project.category}</span>
-              {project.isDemo && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-medium text-[#071B3B]">
-                    Demonstration Case Study
-                  </span>
-                </>
-              )}
+              <span aria-hidden="true">·</span>
+              <span className="font-medium text-[#071B3B]">
+                {project.isDemo ? 'Demonstration Case Study' : 'Completed Work'}
+              </span>
               {project.clientIndustry && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -125,7 +121,7 @@ export const ProjectCaseStudyModal: React.FC<ProjectCaseStudyModalProps> = ({
               <SafeImage
                 src={activeImage || project.thumbnailUrl}
                 alt={project.title}
-                className="w-full h-full object-cover"
+                className="w-full h-full object-cover object-top"
                 fallbackTitle={project.title}
               />
             </div>

@@ -298,13 +298,19 @@ export async function adminSaveProject(
     .slice(0, 140);
   const safeSlug = rawSlug.length >= 2 ? rawSlug : `project-${Date.now()}`;
 
+  const persistedThumb = await persistImageAssetIfDataUrl(project.thumbnailUrl.trim());
+  const rawScreenshots = (project.screenshots || []).slice(0, 8);
+  const persistedScreenshots = await Promise.all(
+    rawScreenshots.map((shot) => persistImageAssetIfDataUrl(shot.trim()))
+  );
+
   const cleanPayload = {
     title: project.title.trim().slice(0, 140),
     slug: safeSlug,
     category: project.category,
     shortDescription: project.shortDescription.trim().slice(0, 500),
-    thumbnailUrl: project.thumbnailUrl.trim().slice(0, 1500),
-    screenshots: (project.screenshots || []).slice(0, 8),
+    thumbnailUrl: persistedThumb.slice(0, 1500),
+    screenshots: persistedScreenshots.map((s) => s.slice(0, 1500)).filter(Boolean),
     videoUrl: (project.videoUrl || '').trim().slice(0, 1500),
     liveUrl: (project.liveUrl || '').trim().slice(0, 1500),
     clientIndustry: (project.clientIndustry || '').trim().slice(0, 140),
@@ -321,14 +327,20 @@ export async function adminSaveProject(
   };
 
   try {
-    if (isNew) {
-      await setDoc(doc(db, 'projects', projectId), {
+    const projectRef = doc(db, 'projects', projectId);
+    const existingSnap = isNew ? null : await getDoc(projectRef);
+    if (isNew || !existingSnap?.exists()) {
+      await setDoc(projectRef, {
         ...cleanPayload,
         createdAt: serverTimestamp(),
       });
-      await logAdminActivity('Created project', cleanPayload.title, actorEmail);
+      await logAdminActivity(
+        isNew ? 'Created project' : 'Saved project to Firestore',
+        cleanPayload.title,
+        actorEmail
+      );
     } else {
-      await updateDoc(doc(db, 'projects', projectId), cleanPayload);
+      await updateDoc(projectRef, cleanPayload);
       await logAdminActivity('Updated project', cleanPayload.title, actorEmail);
     }
     return projectId;
@@ -420,10 +432,11 @@ export async function adminCreateMedia(
   const id = makeSafeId('media');
   const path = `media/${id}`;
   try {
+    const persistedUrl = await persistImageAssetIfDataUrl(item.url.trim());
     await setDoc(doc(db, 'media', id), {
       title: item.title.trim().slice(0, 140),
       category: item.category,
-      url: item.url.trim().slice(0, 1500),
+      url: persistedUrl.slice(0, 1500),
       mimeType: item.mimeType.slice(0, 100),
       sizeBytes: Number(item.sizeBytes) || 0,
       createdAt: serverTimestamp(),
@@ -532,6 +545,10 @@ export async function adminSaveSiteSettings(
       benefits: (s.benefits || []).slice(0, 8),
     }));
 
+    const persistedPortraitUrl = await persistImageAssetIfDataUrl(
+      settings.founderPortraitUrl.trim()
+    );
+
     await setDoc(doc(db, 'site_settings', 'main'), {
       heroLabel: settings.heroLabel.trim().slice(0, 120),
       heroHeadline: settings.heroHeadline.trim().slice(0, 240),
@@ -543,7 +560,7 @@ export async function adminSaveSiteSettings(
       aboutBio: settings.aboutBio.trim().slice(0, 2500),
       aboutPhilosophy: settings.aboutPhilosophy.trim().slice(0, 2000),
       aboutApproach: settings.aboutApproach.trim().slice(0, 2000),
-      founderPortraitUrl: settings.founderPortraitUrl.trim().slice(0, 1500),
+      founderPortraitUrl: persistedPortraitUrl.slice(0, 1500),
       toolsAndTech: settings.toolsAndTech.slice(0, 24),
       stats: cleanStats,
       services: cleanServices,
@@ -773,6 +790,171 @@ export async function uploadFileToServer(file: File): Promise<{
   }>(res, 'File upload failed.');
 }
 
+function isImageFile(file: File): boolean {
+  if (file.type.startsWith('image/')) {
+    return ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type.toLowerCase());
+  }
+  const lower = file.name.toLowerCase();
+  return (
+    lower.endsWith('.png') ||
+    lower.endsWith('.jpg') ||
+    lower.endsWith('.jpeg') ||
+    lower.endsWith('.webp') ||
+    lower.endsWith('.gif')
+  );
+}
+
+async function compressImageToDataUrl(file: File): Promise<{
+  dataUrl: string;
+  mimeType: string;
+  sizeBytes: number;
+}> {
+  const MAX_DATA_URL_LEN = 660000;
+
+  // Keep small animated GIFs intact if they already fit Firestore limits
+  if (file.type.toLowerCase() === 'image/gif' && file.size <= 460000) {
+    const rawGif = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Failed to read GIF image.'));
+      reader.readAsDataURL(file);
+    });
+    if (/^data:image\/gif;base64,[A-Za-z0-9+/=]+$/.test(rawGif) && rawGif.length <= MAX_DATA_URL_LEN) {
+      return { dataUrl: rawGif, mimeType: 'image/gif', sizeBytes: file.size };
+    }
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Selected file could not be decoded as an image.'));
+      el.src = objectUrl;
+    });
+
+    const maxWidths = [1400, 1080, 820];
+    const mimeCandidates: { mime: string; qualities: number[] }[] = [
+      { mime: 'image/webp', qualities: [0.84, 0.72, 0.58] },
+      { mime: 'image/jpeg', qualities: [0.82, 0.68, 0.55] },
+    ];
+
+    for (const maxWidth of maxWidths) {
+      const scale = img.naturalWidth > maxWidth ? maxWidth / img.naturalWidth : 1;
+      const width = Math.max(1, Math.round(img.naturalWidth * scale));
+      const height = Math.max(1, Math.round(img.naturalHeight * scale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('Image processing context unavailable in this browser.');
+      }
+      ctx.drawImage(img, 0, 0, width, height);
+
+      for (const candidate of mimeCandidates) {
+        for (const quality of candidate.qualities) {
+          const encoded = canvas.toDataURL(candidate.mime, quality);
+          const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(encoded);
+          if (match && encoded.length <= MAX_DATA_URL_LEN) {
+            return {
+              dataUrl: encoded,
+              mimeType: match[1],
+              sizeBytes: Math.round((match[2].length * 3) / 4),
+            };
+          }
+        }
+      }
+    }
+
+    throw new Error('Image is still too large after optimization. Please choose a smaller screenshot (under 4 MB).');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+async function uploadImageAssetToFirestore(dataUrl: string): Promise<string> {
+  const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim());
+  if (!match) {
+    throw new Error('Unsupported image data format.');
+  }
+  if (dataUrl.length > 700000) {
+    throw new Error('Optimized image exceeds Firestore asset limit (700 KB).');
+  }
+
+  const assetId = makeSafeId('asset');
+  const path = `media_assets/${assetId}`;
+  try {
+    await setDoc(doc(db, 'media_assets', assetId), {
+      mimeType: match[1],
+      dataUrl: dataUrl.trim(),
+      sizeBytes: dataUrl.length,
+      createdAt: serverTimestamp(),
+    });
+    return `/api/media-asset/${assetId}`;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function persistImageAssetIfDataUrl(rawUrl: string): Promise<string> {
+  if (!rawUrl || !rawUrl.startsWith('data:image/')) {
+    return rawUrl;
+  }
+  return uploadImageAssetToFirestore(rawUrl);
+}
+
+export async function uploadPortfolioImage(
+  file: File,
+  canPersistToFirestore: boolean
+): Promise<{
+  url: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  storedInCloud?: boolean;
+}> {
+  const clientError = validateUploadFileClient(file);
+  if (clientError) {
+    throw new Error(clientError);
+  }
+
+  try {
+    return await uploadFileToServer(file);
+  } catch (err) {
+    if (!(err instanceof BackendUnavailableError)) {
+      throw err;
+    }
+
+    if (!isImageFile(file)) {
+      throw new Error(
+        'Direct video or document upload requires the full-stack server. For serverless hosting (Vercel), paste a hosted MP4/PDF URL.'
+      );
+    }
+
+    const optimized = await compressImageToDataUrl(file);
+    if (canPersistToFirestore) {
+      const cloudProxyUrl = await uploadImageAssetToFirestore(optimized.dataUrl);
+      return {
+        url: cloudProxyUrl,
+        filename: file.name,
+        mimeType: optimized.mimeType,
+        sizeBytes: optimized.sizeBytes,
+        storedInCloud: true,
+      };
+    }
+
+    return {
+      url: optimized.dataUrl,
+      filename: file.name,
+      mimeType: optimized.mimeType,
+      sizeBytes: optimized.sizeBytes,
+      storedInCloud: false,
+    };
+  }
+}
+
 export async function loginCmsWithPassword(password: string): Promise<{
   token: string;
   expiresAt: number;
@@ -782,7 +964,11 @@ export async function loginCmsWithPassword(password: string): Promise<{
   try {
     res = await fetch('/api/admin/login', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
       body: JSON.stringify({ password }),
     });
   } catch {
@@ -805,8 +991,10 @@ export async function changeCmsPassword(
   try {
     res = await fetch('/api/admin/change-password', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
         Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({ currentPassword, newPassword }),

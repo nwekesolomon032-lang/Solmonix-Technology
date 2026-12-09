@@ -138,6 +138,18 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidMediaAsset(data) {
+      return data.keys().hasAll(['mimeType', 'dataUrl', 'sizeBytes', 'createdAt']) &&
+        data.keys().hasOnly(['mimeType', 'dataUrl', 'sizeBytes', 'createdAt']) &&
+        data.mimeType in ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] &&
+        isValidString(data.dataUrl, 20, 700000) &&
+        data.dataUrl.matches('^data:image/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$') &&
+        data.sizeBytes is number &&
+        data.sizeBytes >= 1 &&
+        data.sizeBytes <= 700000 &&
+        data.createdAt is timestamp;
+    }
+
     function isValidTestimonial(data) {
       return data.keys().hasAll([
           'clientName', 'role', 'company', 'quote', 'projectType',
@@ -311,6 +323,17 @@ service cloud.firestore {
       allow get: if isValidId(adminId) && (isAdmin() || (isEmailVerified() && request.auth.uid == adminId));
       allow list: if false;
       allow create, update, delete: if false;
+    }
+
+    match /media_assets/{assetId} {
+      allow get: if isValidId(assetId);
+      allow list: if false;
+      allow create: if isAdmin() &&
+        isValidId(assetId) &&
+        isValidMediaAsset(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(assetId);
     }
   }
 }

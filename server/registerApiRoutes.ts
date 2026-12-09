@@ -2,6 +2,7 @@ import express, { Express, NextFunction, Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 
 export const UPLOADS_DIR = path.resolve(process.cwd(), 'public', 'uploads');
@@ -22,9 +23,53 @@ const MAX_UPLOAD_BYTES = 8 * 1024 * 1024; // 8 MB
 
 const PRIMARY_DATA_DIR = path.resolve(process.cwd(), '.data');
 const TMP_DATA_DIR = path.resolve('/tmp', 'solmonix-data');
+const PASSCODE_COOKIE_NAME = 'solmonix_cms_pwd';
 
-const SESSION_SECRET =
-  process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+let cachedSessionSecret: string | null = null;
+
+function getSessionSecret(): string {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16) {
+    return process.env.SESSION_SECRET.trim();
+  }
+  if (cachedSessionSecret) {
+    return cachedSessionSecret;
+  }
+
+  for (const dir of [PRIMARY_DATA_DIR, TMP_DATA_DIR]) {
+    try {
+      const keyFile = path.resolve(dir, 'session.key');
+      if (!keyFile.startsWith(dir + path.sep)) continue;
+      if (fs.existsSync(keyFile)) {
+        const stored = fs.readFileSync(keyFile, 'utf8').trim();
+        if (stored.length >= 32) {
+          cachedSessionSecret = stored;
+          return stored;
+        }
+      }
+    } catch {
+      // Try next storage location
+    }
+  }
+
+  const generated = crypto.randomBytes(32).toString('hex');
+  for (const dir of [PRIMARY_DATA_DIR, TMP_DATA_DIR]) {
+    try {
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      }
+      const keyFile = path.resolve(dir, 'session.key');
+      if (!keyFile.startsWith(dir + path.sep)) continue;
+      fs.writeFileSync(keyFile, generated, { mode: 0o600 });
+      cachedSessionSecret = generated;
+      return generated;
+    } catch {
+      // Try next directory (e.g. read-only Vercel root falls back to /tmp)
+    }
+  }
+
+  cachedSessionSecret = generated;
+  return generated;
+}
 
 interface PasscodeRecord {
   salt: string;
@@ -33,11 +78,26 @@ interface PasscodeRecord {
   updatedAt?: string;
 }
 
+// Default CMS password: "12345678" (salted scrypt hash, immediately changeable in CMS)
 const DEFAULT_PASSCODE_RECORD: PasscodeRecord = {
   salt: '15fccb1da374d5d768123f2606253a59',
   hash: '56794f80c28f6cc6df5f84044fe7b805e01a5af1b0ee131a661ca301d99819e4f531ec330d80e1252b294b84740ed8e83766ebc6ade43ed95f8780a7fbbd1f1d',
   tokenVersion: 1,
 };
+
+function isValidPasscodeRecord(raw: unknown): raw is PasscodeRecord {
+  if (!raw || typeof raw !== 'object') return false;
+  const candidate = raw as Record<string, unknown>;
+  return (
+    typeof candidate.salt === 'string' &&
+    typeof candidate.hash === 'string' &&
+    candidate.salt.length >= 16 &&
+    candidate.hash.length === 128 &&
+    typeof candidate.tokenVersion === 'number' &&
+    Number.isFinite(candidate.tokenVersion) &&
+    candidate.tokenVersion >= 1
+  );
+}
 
 function readPasscodeFromDir(dir: string): PasscodeRecord | null {
   try {
@@ -45,17 +105,11 @@ function readPasscodeFromDir(dir: string): PasscodeRecord | null {
     if (!file.startsWith(dir + path.sep)) return null;
     if (fs.existsSync(file)) {
       const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (
-        raw &&
-        typeof raw.salt === 'string' &&
-        typeof raw.hash === 'string' &&
-        raw.salt.length >= 16 &&
-        raw.hash.length === 128
-      ) {
+      if (isValidPasscodeRecord(raw)) {
         return {
           salt: raw.salt,
           hash: raw.hash,
-          tokenVersion: typeof raw.tokenVersion === 'number' ? raw.tokenVersion : 1,
+          tokenVersion: raw.tokenVersion,
           updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : undefined,
         };
       }
@@ -66,12 +120,105 @@ function readPasscodeFromDir(dir: string): PasscodeRecord | null {
   return null;
 }
 
-function readPasscodeRecord(): PasscodeRecord {
-  return (
-    readPasscodeFromDir(PRIMARY_DATA_DIR) ||
-    readPasscodeFromDir(TMP_DATA_DIR) ||
-    DEFAULT_PASSCODE_RECORD
-  );
+function parseCookies(req: Request): Record<string, string> {
+  const header = req.headers.cookie;
+  const cookies: Record<string, string> = {};
+  if (!header) return cookies;
+  for (const part of header.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const val = part.slice(eqIdx + 1).trim();
+    if (key) {
+      cookies[key] = decodeURIComponent(val);
+    }
+  }
+  return cookies;
+}
+
+function readSignedPasscodeCookie(req: Request): PasscodeRecord | null {
+  const raw = parseCookies(req)[PASSCODE_COOKIE_NAME];
+  if (!raw) return null;
+  const parts = raw.split('.');
+  if (parts.length !== 2) return null;
+  const [payloadB64, sigB64] = parts;
+
+  const expectedSig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(`pwd:${payloadB64}`)
+    .digest('base64url');
+
+  const sigBuf = Buffer.from(sigB64);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+    if (isValidPasscodeRecord(parsed)) {
+      return {
+        salt: parsed.salt,
+        hash: parsed.hash,
+        tokenVersion: parsed.tokenVersion,
+        updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : undefined,
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const xfProto = req.headers['x-forwarded-proto'];
+  if (typeof xfProto === 'string' && xfProto.split(',')[0].trim() === 'https') {
+    return true;
+  }
+  return Boolean(req.secure);
+}
+
+function setPasscodeCookie(req: Request, res: Response, record: PasscodeRecord): void {
+  const payloadB64 = Buffer.from(
+    JSON.stringify({
+      salt: record.salt,
+      hash: record.hash,
+      tokenVersion: record.tokenVersion,
+      updatedAt: record.updatedAt,
+    })
+  ).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(`pwd:${payloadB64}`)
+    .digest('base64url');
+  const value = encodeURIComponent(`${payloadB64}.${sig}`);
+  const maxAge = 180 * 24 * 60 * 60;
+  const attrs = [
+    `${PASSCODE_COOKIE_NAME}=${value}`,
+    'HttpOnly',
+    'Path=/api/admin',
+    `Max-Age=${maxAge}`,
+  ];
+  if (isHttpsRequest(req)) {
+    attrs.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    attrs.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+function readActivePasscodeRecord(req?: Request): PasscodeRecord {
+  const candidates: PasscodeRecord[] = [DEFAULT_PASSCODE_RECORD];
+  const primary = readPasscodeFromDir(PRIMARY_DATA_DIR);
+  if (primary) candidates.push(primary);
+  const tmp = readPasscodeFromDir(TMP_DATA_DIR);
+  if (tmp) candidates.push(tmp);
+  if (req) {
+    const fromCookie = readSignedPasscodeCookie(req);
+    if (fromCookie) candidates.push(fromCookie);
+  }
+  candidates.sort((a, b) => b.tokenVersion - a.tokenVersion);
+  return candidates[0];
 }
 
 function writePasscodeRecord(record: PasscodeRecord): { ephemeral: boolean } {
@@ -95,21 +242,31 @@ function writePasscodeRecord(record: PasscodeRecord): { ephemeral: boolean } {
       // Try next storage directory (e.g., read-only deployment falls back to /tmp)
     }
   }
-  throw new Error('Unable to persist passcode record on server.');
+  return { ephemeral: true };
 }
 
-function verifyAdminPassword(candidate: string): boolean {
-  const envPasscode = process.env.ADMIN_PASSCODE;
-  if (typeof envPasscode === 'string' && envPasscode.length > 0) {
-    const a = crypto.createHash('sha256').update(candidate).digest();
-    const b = crypto.createHash('sha256').update(envPasscode).digest();
-    return crypto.timingSafeEqual(a, b);
-  }
-  const record = readPasscodeRecord();
+function verifyPasswordAgainstRecord(candidate: string, record: PasscodeRecord): boolean {
   const derived = crypto.scryptSync(candidate, record.salt, 64);
   const expected = Buffer.from(record.hash, 'hex');
   if (derived.length !== expected.length) return false;
   return crypto.timingSafeEqual(derived, expected);
+}
+
+function isSameOriginMutationAllowed(req: Request): boolean {
+  if (!req.is('application/json')) return false;
+  const origin = req.headers.origin;
+  const host = req.get('host');
+  if (typeof origin === 'string' && host) {
+    try {
+      const originHost = new URL(origin).host;
+      if (originHost !== host) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 function issueAdminToken(tokenVersion: number): { token: string; expiresAt: number } {
@@ -123,7 +280,7 @@ function issueAdminToken(tokenVersion: number): { token: string; expiresAt: numb
     })
   ).toString('base64url');
   const sig = crypto
-    .createHmac('sha256', SESSION_SECRET)
+    .createHmac('sha256', getSessionSecret())
     .update(payload)
     .digest('base64url');
   return { token: `${payload}.${sig}`, expiresAt };
@@ -137,7 +294,7 @@ function verifyAdminBearerToken(req: Request): boolean {
   if (parts.length !== 2) return false;
   const [payloadB64, sigB64] = parts;
   const expectedSig = crypto
-    .createHmac('sha256', SESSION_SECRET)
+    .createHmac('sha256', getSessionSecret())
     .update(payloadB64)
     .digest('base64url');
   const sigBuf = Buffer.from(sigB64);
@@ -147,7 +304,7 @@ function verifyAdminBearerToken(req: Request): boolean {
   }
   try {
     const decoded = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
-    const currentRecord = readPasscodeRecord();
+    const currentRecord = readActivePasscodeRecord(req);
     return (
       decoded?.role === 'admin' &&
       typeof decoded?.exp === 'number' &&
@@ -179,6 +336,46 @@ function recordFailedLogin(ip: string): void {
   } else {
     entry.count += 1;
   }
+}
+
+let cachedFirebaseConfig: { projectId: string; firestoreDatabaseId: string } | null = null;
+
+function getFirebaseProjectConfig(): { projectId: string; firestoreDatabaseId: string } | null {
+  if (cachedFirebaseConfig) return cachedFirebaseConfig;
+
+  const envProjectId = process.env.FIREBASE_PROJECT_ID;
+  const envDbId = process.env.FIREBASE_DATABASE_ID;
+  if (envProjectId && envDbId) {
+    cachedFirebaseConfig = { projectId: envProjectId, firestoreDatabaseId: envDbId };
+    return cachedFirebaseConfig;
+  }
+
+  const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  const candidatePaths = [
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(currentDir, '..', 'firebase-applet-config.json'),
+  ];
+
+  for (const cfgPath of candidatePaths) {
+    try {
+      if (fs.existsSync(cfgPath)) {
+        const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+          projectId?: string;
+          firestoreDatabaseId?: string;
+        };
+        if (parsed.projectId && parsed.firestoreDatabaseId) {
+          cachedFirebaseConfig = {
+            projectId: parsed.projectId,
+            firestoreDatabaseId: parsed.firestoreDatabaseId,
+          };
+          return cachedFirebaseConfig;
+        }
+      }
+    } catch {
+      // Try next candidate path
+    }
+  }
+  return null;
 }
 
 const SOLMONIX_SYSTEM_INSTRUCTION = `You are the SOLMONIX TECHNOLOGY Project Assistant, representing an independent Digital Solutions Specialist, Creative Designer, and Technology Professional with 4 years of professional experience.
@@ -215,8 +412,68 @@ export function registerApiRoutes(app: Express): void {
     res.json({ ok: true });
   });
 
+  // Serve compressed portfolio image assets stored in Cloud Firestore (works on Vercel read-only hosts)
+  app.get('/api/media-asset/:assetId', async (req: Request, res: Response) => {
+    const { assetId } = req.params;
+    if (!assetId || !/^[a-zA-Z0-9_-]{1,128}$/.test(assetId)) {
+      return res.status(400).json({ error: 'Invalid media asset identifier.' });
+    }
+
+    const fbConfig = getFirebaseProjectConfig();
+    if (!fbConfig) {
+      return res.status(503).json({ error: 'Media asset store is not configured.' });
+    }
+
+    try {
+      const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        fbConfig.projectId
+      )}/databases/${encodeURIComponent(
+        fbConfig.firestoreDatabaseId
+      )}/documents/media_assets/${encodeURIComponent(assetId)}`;
+
+      const fsRes = await fetch(endpoint);
+      if (fsRes.status === 404) {
+        return res.status(404).json({ error: 'Media asset not found.' });
+      }
+      if (!fsRes.ok) {
+        return res.status(502).json({ error: 'Failed to retrieve media asset.' });
+      }
+
+      const docJson = (await fsRes.json()) as {
+        fields?: {
+          dataUrl?: { stringValue?: string };
+          mimeType?: { stringValue?: string };
+        };
+      };
+      const dataUrl = docJson?.fields?.dataUrl?.stringValue || '';
+      const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(
+        dataUrl
+      );
+      if (!match) {
+        return res.status(404).json({ error: 'Media asset payload invalid.' });
+      }
+
+      const mimeType = match[1];
+      const buffer = Buffer.from(match[2], 'base64');
+
+      res.setHeader('Content-Type', mimeType);
+      res.setHeader('Content-Length', String(buffer.length));
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'");
+      return res.status(200).send(buffer);
+    } catch (err) {
+      console.error('Media asset proxy error:', err);
+      return res.status(500).json({ error: 'Unable to load media asset.' });
+    }
+  });
+
   // CMS Password Authentication Routes (scrypt + timingSafeEqual + HMAC Bearer token)
   app.post('/api/admin/login', (req: Request, res: Response) => {
+    if (!isSameOriginMutationAllowed(req)) {
+      return res.status(403).json({ error: 'Cross-origin or invalid request format blocked.' });
+    }
+
     const clientIp = req.ip || 'unknown';
     if (!checkLoginRateLimit(clientIp)) {
       return res.status(429).json({
@@ -229,16 +486,18 @@ export function registerApiRoutes(app: Express): void {
       return res.status(400).json({ error: 'Please enter a valid password.' });
     }
 
-    if (!verifyAdminPassword(password)) {
+    const activeRecord = readActivePasscodeRecord(req);
+    if (!verifyPasswordAgainstRecord(password, activeRecord)) {
       recordFailedLogin(clientIp);
       return res.status(401).json({ error: 'Incorrect CMS password.' });
     }
 
     loginAttempts.delete(clientIp);
-    const record = readPasscodeRecord();
-    const { token, expiresAt } = issueAdminToken(record.tokenVersion);
-    const envManaged = Boolean(process.env.ADMIN_PASSCODE);
-    return res.json({ token, expiresAt, envManaged });
+    if (activeRecord.tokenVersion > 1) {
+      setPasscodeCookie(req, res, activeRecord);
+    }
+    const { token, expiresAt } = issueAdminToken(activeRecord.tokenVersion);
+    return res.json({ token, expiresAt, envManaged: false });
   });
 
   app.get('/api/admin/session', (req: Request, res: Response) => {
@@ -247,11 +506,15 @@ export function registerApiRoutes(app: Express): void {
     }
     return res.json({
       authenticated: true,
-      envManaged: Boolean(process.env.ADMIN_PASSCODE),
+      envManaged: false,
     });
   });
 
   app.post('/api/admin/change-password', (req: Request, res: Response) => {
+    if (!isSameOriginMutationAllowed(req)) {
+      return res.status(403).json({ error: 'Cross-origin or invalid request format blocked.' });
+    }
+
     const { currentPassword, newPassword } = req.body ?? {};
     if (
       typeof currentPassword !== 'string' ||
@@ -269,17 +532,11 @@ export function registerApiRoutes(app: Express): void {
       return res.status(401).json({ error: 'CMS session expired. Please unlock again.' });
     }
 
-    if (typeof process.env.ADMIN_PASSCODE === 'string' && process.env.ADMIN_PASSCODE.length > 0) {
-      return res.status(400).json({
-        error: 'CMS password is currently managed by the ADMIN_PASSCODE environment secret.',
-      });
-    }
-
-    if (!verifyAdminPassword(currentPassword)) {
+    const currentRecord = readActivePasscodeRecord(req);
+    if (!verifyPasswordAgainstRecord(currentPassword, currentRecord)) {
       return res.status(401).json({ error: 'Current password is incorrect.' });
     }
 
-    const currentRecord = readPasscodeRecord();
     const newSalt = crypto.randomBytes(16).toString('hex');
     const newHash = crypto.scryptSync(newPassword, newSalt, 64).toString('hex');
     const nextRecord: PasscodeRecord = {
@@ -289,6 +546,7 @@ export function registerApiRoutes(app: Express): void {
       updatedAt: new Date().toISOString(),
     };
     const { ephemeral } = writePasscodeRecord(nextRecord);
+    setPasscodeCookie(req, res, nextRecord);
 
     const { token, expiresAt } = issueAdminToken(nextRecord.tokenVersion);
     return res.json({ ok: true, token, expiresAt, ephemeral });
@@ -333,7 +591,7 @@ export function registerApiRoutes(app: Express): void {
         return res.status(501).json({
           code: 'READONLY_STORAGE',
           error:
-            'Direct file upload is unavailable on read-only serverless hosting. Paste a hosted image URL or upload via the AI Studio app.',
+            'Direct disk upload is unavailable on read-only serverless hosting. Images will automatically optimize and store in Cloud Firestore.',
         });
       }
 
@@ -354,7 +612,7 @@ export function registerApiRoutes(app: Express): void {
         return res.status(501).json({
           code: 'READONLY_STORAGE',
           error:
-            'Direct file upload is unavailable on read-only serverless hosting. Paste a hosted image URL or upload via the AI Studio app.',
+            'Direct disk upload is unavailable on read-only serverless hosting. Images will automatically optimize and store in Cloud Firestore.',
         });
       }
 

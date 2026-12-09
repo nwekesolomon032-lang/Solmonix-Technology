@@ -56,7 +56,7 @@ import {
   changeCmsPassword,
   extractReadableError,
   loginCmsWithPassword,
-  uploadFileToServer,
+  uploadPortfolioImage,
 } from '../services/firestoreService';
 import {
   ClientInquiry,
@@ -126,7 +126,6 @@ export const AdminDashboardPage: React.FC = () => {
     authReady,
     isAdmin,
     cmsToken,
-    cmsEnvManaged,
     setCmsSession,
     lockCms,
     navigate,
@@ -151,6 +150,7 @@ export const AdminDashboardPage: React.FC = () => {
 
   // Workspace Data State
   const [projectsList, setProjectsList] = useState<ProjectItem[]>(publicProjects);
+  const [hasCloudProjects, setHasCloudProjects] = useState<boolean>(true);
   const [inquiriesList, setInquiriesList] = useState<ClientInquiry[]>([]);
   const [mediaList, setMediaList] = useState<MediaItem[]>([]);
   const [testimonialsList, setTestimonialsList] =
@@ -165,6 +165,7 @@ export const AdminDashboardPage: React.FC = () => {
     text: string;
   } | null>(null);
   const [authError, setAuthError] = useState('');
+  const [copiedDomain, setCopiedDomain] = useState(false);
   const [signingInGoogle, setSigningInGoogle] = useState(false);
   const [seeding, setSeeding] = useState(false);
 
@@ -271,10 +272,11 @@ export const AdminDashboardPage: React.FC = () => {
         adminFetchMedia(),
         adminFetchTestimonials(),
       ]);
-      setProjectsList(projs);
+      setHasCloudProjects(projs.length > 0);
+      setProjectsList(projs.length > 0 ? projs : publicProjects);
       setInquiriesList(inqs);
       setMediaList(meds);
-      setTestimonialsList(tests);
+      setTestimonialsList(tests.length > 0 ? tests : publicTestimonials);
     } catch (err) {
       setBannerMessage({
         type: 'error',
@@ -283,7 +285,7 @@ export const AdminDashboardPage: React.FC = () => {
     } finally {
       setLoadingAdminData(false);
     }
-  }, [isAdmin]);
+  }, [isAdmin, publicProjects, publicTestimonials]);
 
   useEffect(() => {
     if (cmsToken && authReady && isAdmin) {
@@ -397,7 +399,7 @@ export const AdminDashboardPage: React.FC = () => {
     setUploadingProjectImage(true);
     setBannerMessage(null);
     try {
-      const uploaded = await uploadFileToServer(file);
+      const uploaded = await uploadPortfolioImage(file, isAdmin);
       if (target === 'thumbnail') {
         setProjectForm((prev) => ({ ...prev, thumbnailUrl: uploaded.url }));
       } else if (target === 'video') {
@@ -409,7 +411,10 @@ export const AdminDashboardPage: React.FC = () => {
       }
       setBannerMessage({
         type: 'success',
-        text: `Uploaded ${uploaded.filename} successfully.`,
+        text:
+          uploaded.storedInCloud === false
+            ? `Prepared ${uploaded.filename}. Connect Google Account above before publishing to save permanently in Cloud Firestore.`
+            : `Uploaded ${uploaded.filename} successfully.`,
       });
     } catch (err) {
       if (err instanceof BackendUnavailableError && target === 'thumbnail') {
@@ -454,7 +459,14 @@ export const AdminDashboardPage: React.FC = () => {
       });
       return;
     }
-    if (cleanThumb.length > 1500) {
+    if (/^(javascript|vbscript):/i.test(cleanThumb)) {
+      setBannerMessage({
+        type: 'error',
+        text: 'Invalid preview image URL.',
+      });
+      return;
+    }
+    if (!cleanThumb.startsWith('data:image/') && cleanThumb.length > 1500) {
       setBannerMessage({
         type: 'error',
         text: 'Image URL is too long (maximum 1500 characters). Please upload the image file instead.',
@@ -681,7 +693,7 @@ export const AdminDashboardPage: React.FC = () => {
     setMediaUploading(true);
     setBannerMessage(null);
     try {
-      const uploaded = await uploadFileToServer(file);
+      const uploaded = await uploadPortfolioImage(file, isAdmin);
       if (isAdmin) {
         await adminCreateMedia(
           {
@@ -710,7 +722,10 @@ export const AdminDashboardPage: React.FC = () => {
       setMediaTitle('');
       setBannerMessage({
         type: 'success',
-        text: `Uploaded "${uploaded.filename}" to Media Library.`,
+        text:
+          uploaded.storedInCloud === false
+            ? `Prepared "${uploaded.filename}" in preview. Connect Google Account above to save in Cloud Firestore.`
+            : `Uploaded "${uploaded.filename}" to Media Library.`,
       });
     } catch (err) {
       setBannerMessage({
@@ -861,14 +876,14 @@ export const AdminDashboardPage: React.FC = () => {
     setChangingPwd(true);
     try {
       const res = await changeCmsPassword(cmsToken, currentPwd, newPwd);
-      setCmsSession(res.token, cmsEnvManaged);
+      setCmsSession(res.token, false);
       setCurrentPwd('');
       setNewPwd('');
       setConfirmPwd('');
       setBannerMessage({
         type: 'success',
         text: res.ephemeral
-          ? 'CMS login password updated for the active serverless container. To persist permanently across serverless restarts, set ADMIN_PASSCODE in your hosting environment variables.'
+          ? 'CMS login password updated cleanly for this browser and active serverless session.'
           : 'CMS login password updated securely.',
       });
     } catch (err) {
@@ -1137,7 +1152,7 @@ export const AdminDashboardPage: React.FC = () => {
             <div className="flex flex-wrap items-center gap-2.5 shrink-0">
               {isAdmin ? (
                 <>
-                  {projectsList.length === 0 && !loadingAdminData && (
+                  {(!hasCloudProjects || projectsList.length === 0) && !loadingAdminData && (
                     <button
                       type="button"
                       onClick={handleSeedDatabase}
@@ -1192,18 +1207,46 @@ export const AdminDashboardPage: React.FC = () => {
 
           {authError && (
             <div className="mx-6 mt-5 rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-3">
-              <span>{authError}</span>
-              {isInIframe && (
-                <a
-                  href="/#/admin"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 font-semibold text-[#168BFF] hover:underline shrink-0"
-                >
-                  Open CMS in New Tab
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
-              )}
+              <span className="flex-1 min-w-[220px]">{authError}</span>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {authError.includes('Authorized domains') &&
+                  typeof window !== 'undefined' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(window.location.hostname);
+                          setCopiedDomain(true);
+                          setTimeout(() => setCopiedDomain(false), 1800);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-amber-300 font-semibold text-amber-950 hover:border-[#168BFF]"
+                      >
+                        <Copy className="w-3 h-3" />
+                        {copiedDomain ? 'Copied Domain' : `Copy ${window.location.hostname}`}
+                      </button>
+                      <a
+                        href="https://console.firebase.google.com/project/gen-lang-client-0239716074/authentication/settings"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-semibold text-[#168BFF] hover:underline"
+                      >
+                        Firebase Settings
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    </>
+                  )}
+                {isInIframe && (
+                  <a
+                    href="/#/admin"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-semibold text-[#168BFF] hover:underline"
+                  >
+                    Open CMS in New Tab
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
+              </div>
             </div>
           )}
 
@@ -1560,7 +1603,7 @@ export const AdminDashboardPage: React.FC = () => {
                             <SafeImage
                               src={proj.thumbnailUrl}
                               alt={proj.title}
-                              className="w-full h-full object-cover"
+                              className="w-full h-full object-cover object-top"
                             />
                           </div>
                           <div className="min-w-0 space-y-0.5">
@@ -1568,7 +1611,8 @@ export const AdminDashboardPage: React.FC = () => {
                               {proj.title}
                             </p>
                             <p className="text-xs text-[#111827]/70 truncate">
-                              {proj.category}
+                              {proj.category} ·{' '}
+                              {proj.isDemo ? 'Demo Case Study' : 'Completed Work'}
                               {proj.tools?.length
                                 ? ` · ${proj.tools.slice(0, 3).join(' · ')}`
                                 : ''}
@@ -1748,12 +1792,14 @@ export const AdminDashboardPage: React.FC = () => {
                         <SafeImage
                           src={projectForm.thumbnailUrl}
                           alt="Uploaded project preview"
-                          className="w-full h-full object-cover"
+                          className="w-full h-full object-cover object-top"
                         />
                       </div>
                       <div className="flex-1 min-w-0 space-y-2 text-center sm:text-left">
                         <p className="text-xs font-semibold text-[#071B3B] truncate">
-                          {projectForm.thumbnailUrl}
+                          {projectForm.thumbnailUrl.startsWith('data:image/')
+                            ? 'Optimized preview image ready for Cloud Firestore'
+                            : projectForm.thumbnailUrl}
                         </p>
                         <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5">
                           <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#E8EDF4] bg-white text-xs font-semibold text-[#071B3B] hover:border-[#168BFF] cursor-pointer">
@@ -1968,9 +2014,25 @@ export const AdminDashboardPage: React.FC = () => {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-[#071B3B] mb-1">
-                        Additional Screenshots (one URL per line)
-                      </label>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block text-xs font-semibold text-[#071B3B]">
+                          Additional Screenshots (one URL per line)
+                        </label>
+                        <label className="inline-flex items-center gap-1 text-xs font-semibold text-[#168BFF] hover:underline cursor-pointer">
+                          <Upload className="w-3 h-3" />
+                          Upload Screenshot
+                          <input
+                            type="file"
+                            className="sr-only"
+                            accept="image/png,image/jpeg,image/webp,image/gif"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              e.target.value = '';
+                              if (f) uploadProjectFile(f, 'screenshot');
+                            }}
+                          />
+                        </label>
+                      </div>
                       <textarea
                         rows={2}
                         value={screenshotsInput}
@@ -2414,7 +2476,7 @@ export const AdminDashboardPage: React.FC = () => {
                               inputEl.value = '';
                               if (!file) return;
                               try {
-                                const up = await uploadFileToServer(file);
+                                const up = await uploadPortfolioImage(file, isAdmin);
                                 setSettingsDraft({
                                   ...settingsDraft,
                                   founderPortraitUrl: up.url,
@@ -2741,97 +2803,88 @@ export const AdminDashboardPage: React.FC = () => {
                   </p>
                 </div>
 
-                {cmsEnvManaged ? (
-                  <div className="rounded-xl bg-[#DCEEFF]/45 border border-[#168BFF]/30 p-4 text-xs sm:text-sm text-[#071B3B]">
-                    Your CMS password is currently controlled by the{' '}
-                    <span className="font-mono font-semibold">ADMIN_PASSCODE</span>{' '}
-                    environment secret in Settings → Secrets. Remove or update that
-                    secret to use in-dashboard password changes.
+                <form onSubmit={handleChangePassword} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#071B3B] mb-1.5">
+                      Current Password *
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showCurrentPwd ? 'text' : 'password'}
+                        required
+                        value={currentPwd}
+                        onChange={(e) => setCurrentPwd(e.target.value)}
+                        placeholder="Enter current password"
+                        className="w-full pl-3.5 pr-11 py-2.5 rounded-xl border border-[#E8EDF4] text-sm focus:outline-none focus:border-[#168BFF]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowCurrentPwd((p) => !p)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-[#111827]/50 hover:text-[#071B3B]"
+                        aria-label="Toggle current password visibility"
+                      >
+                        {showCurrentPwd ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
                   </div>
-                ) : (
-                  <form onSubmit={handleChangePassword} className="space-y-4">
-                    <div>
-                      <label className="block text-xs font-semibold text-[#071B3B] mb-1.5">
-                        Current Password *
-                      </label>
-                      <div className="relative">
-                        <input
-                          type={showCurrentPwd ? 'text' : 'password'}
-                          required
-                          value={currentPwd}
-                          onChange={(e) => setCurrentPwd(e.target.value)}
-                          placeholder="Enter current password"
-                          className="w-full pl-3.5 pr-11 py-2.5 rounded-xl border border-[#E8EDF4] text-sm focus:outline-none focus:border-[#168BFF]"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowCurrentPwd((p) => !p)}
-                          className="absolute right-3 top-1/2 -translate-y-1/2 text-[#111827]/50 hover:text-[#071B3B]"
-                          aria-label="Toggle current password visibility"
-                        >
-                          {showCurrentPwd ? (
-                            <EyeOff className="w-4 h-4" />
-                          ) : (
-                            <Eye className="w-4 h-4" />
-                          )}
-                        </button>
-                      </div>
-                    </div>
 
-                    <div>
-                      <label className="block text-xs font-semibold text-[#071B3B] mb-1.5">
-                        New Password * (minimum 6 characters)
-                      </label>
-                      <div className="relative">
-                        <input
-                          type={showNewPwd ? 'text' : 'password'}
-                          required
-                          minLength={6}
-                          value={newPwd}
-                          onChange={(e) => setNewPwd(e.target.value)}
-                          placeholder="Enter new password"
-                          className="w-full pl-3.5 pr-11 py-2.5 rounded-xl border border-[#E8EDF4] text-sm focus:outline-none focus:border-[#168BFF]"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowNewPwd((p) => !p)}
-                          className="absolute right-3 top-1/2 -translate-y-1/2 text-[#111827]/50 hover:text-[#071B3B]"
-                          aria-label="Toggle new password visibility"
-                        >
-                          {showNewPwd ? (
-                            <EyeOff className="w-4 h-4" />
-                          ) : (
-                            <Eye className="w-4 h-4" />
-                          )}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-[#071B3B] mb-1.5">
-                        Confirm New Password *
-                      </label>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#071B3B] mb-1.5">
+                      New Password * (minimum 6 characters)
+                    </label>
+                    <div className="relative">
                       <input
                         type={showNewPwd ? 'text' : 'password'}
                         required
                         minLength={6}
-                        value={confirmPwd}
-                        onChange={(e) => setConfirmPwd(e.target.value)}
-                        placeholder="Re-enter new password"
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm focus:outline-none focus:border-[#168BFF]"
+                        value={newPwd}
+                        onChange={(e) => setNewPwd(e.target.value)}
+                        placeholder="Enter new password"
+                        className="w-full pl-3.5 pr-11 py-2.5 rounded-xl border border-[#E8EDF4] text-sm focus:outline-none focus:border-[#168BFF]"
                       />
+                      <button
+                        type="button"
+                        onClick={() => setShowNewPwd((p) => !p)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-[#111827]/50 hover:text-[#071B3B]"
+                        aria-label="Toggle new password visibility"
+                      >
+                        {showNewPwd ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
                     </div>
+                  </div>
 
-                    <button
-                      type="submit"
-                      disabled={changingPwd}
-                      className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#071B3B] text-white text-sm font-semibold hover:bg-[#168BFF] disabled:opacity-60 transition-colors"
-                    >
-                      <KeyRound className="w-4 h-4" />
-                      {changingPwd ? 'Updating Password...' : 'Update CMS Password'}
-                    </button>
-                  </form>
-                )}
+                  <div>
+                    <label className="block text-xs font-semibold text-[#071B3B] mb-1.5">
+                      Confirm New Password *
+                    </label>
+                    <input
+                      type={showNewPwd ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      value={confirmPwd}
+                      onChange={(e) => setConfirmPwd(e.target.value)}
+                      placeholder="Re-enter new password"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EDF4] text-sm focus:outline-none focus:border-[#168BFF]"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={changingPwd}
+                    className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#071B3B] text-white text-sm font-semibold hover:bg-[#168BFF] disabled:opacity-60 transition-colors"
+                  >
+                    <KeyRound className="w-4 h-4" />
+                    {changingPwd ? 'Updating Password...' : 'Update CMS Password'}
+                  </button>
+                </form>
               </div>
             )}
           </div>
