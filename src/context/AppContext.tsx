@@ -13,9 +13,12 @@ import {
   DEFAULT_TESTIMONIALS,
 } from '../data/defaults';
 import {
+  fetchPublicCmsState,
   fetchPublishedProjects,
   fetchPublishedTestimonials,
   fetchSiteSettings,
+  readLocalCmsCache,
+  verifyCmsSessionToken,
 } from '../services/firestoreService';
 import {
   PageRoute,
@@ -26,6 +29,7 @@ import {
 } from '../types/solmonix';
 
 const ADMIN_EMAIL = 'solmonix.tech@gmail.com';
+const CMS_SESSION_STORAGE_KEY = 'solmonix_cms_session_token';
 
 interface AppContextValue {
   currentPath: PageRoute;
@@ -79,6 +83,15 @@ function getInitialRoute(): PageRoute {
   return parseRoute(window.location.pathname);
 }
 
+function readStoredCmsToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.sessionStorage.getItem(CMS_SESSION_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
@@ -94,8 +107,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState<boolean>(false);
 
-  // Server-issued HMAC Bearer token stored strictly in React memory (never localStorage)
-  const [cmsToken, setCmsToken] = useState<string | null>(null);
+  const [cmsToken, setCmsToken] = useState<string | null>(readStoredCmsToken);
   const [cmsEnvManaged, setCmsEnvManaged] = useState<boolean>(false);
 
   const [assistantOpen, setAssistantOpen] = useState<boolean>(false);
@@ -108,23 +120,71 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const setCmsSession = useCallback((token: string | null, envManaged = false) => {
     setCmsToken(token);
     setCmsEnvManaged(envManaged);
+    if (typeof window !== 'undefined') {
+      try {
+        if (token) {
+          window.sessionStorage.setItem(CMS_SESSION_STORAGE_KEY, token);
+        } else {
+          window.sessionStorage.removeItem(CMS_SESSION_STORAGE_KEY);
+        }
+      } catch {
+        // Ignore sessionStorage restriction
+      }
+    }
   }, []);
 
   const lockCms = useCallback(() => {
-    setCmsToken(null);
-  }, []);
+    setCmsSession(null, false);
+  }, [setCmsSession]);
+
+  // Verify any restored per-tab CMS token with the server on mount
+  useEffect(() => {
+    const existing = readStoredCmsToken();
+    if (!existing) return;
+    verifyCmsSessionToken(existing).then((res) => {
+      if (!res.authenticated) {
+        setCmsSession(null, false);
+      }
+    });
+  }, [setCmsSession]);
 
   const refreshPublicData = useCallback(async () => {
     setLoadingPublicData(true);
     try {
-      const [settingsData, projectsData, testimonialsData] = await Promise.all([
-        fetchSiteSettings(),
-        fetchPublishedProjects(),
-        fetchPublishedTestimonials(),
-      ]);
-      setSiteSettings(settingsData);
-      setProjects(projectsData);
-      setTestimonials(testimonialsData);
+      const [cmsPublic, settingsData, projectsData, testimonialsData] =
+        await Promise.all([
+          fetchPublicCmsState(),
+          fetchSiteSettings(),
+          fetchPublishedProjects(),
+          fetchPublishedTestimonials(),
+        ]);
+
+      const localCache = readLocalCmsCache();
+
+      const resolvedSettings =
+        cmsPublic?.hasSettings && cmsPublic.siteSettings
+          ? ({ ...DEFAULT_SITE_SETTINGS, ...cmsPublic.siteSettings } as WebsiteSettings)
+          : localCache.siteSettings
+            ? ({ ...DEFAULT_SITE_SETTINGS, ...localCache.siteSettings } as WebsiteSettings)
+            : settingsData;
+
+      const resolvedProjects =
+        cmsPublic?.hasProjects
+          ? cmsPublic.projects
+          : localCache.projects
+            ? localCache.projects.filter((p) => p.published)
+            : projectsData;
+
+      const resolvedTestimonials =
+        cmsPublic?.hasTestimonials
+          ? cmsPublic.testimonials
+          : localCache.testimonials
+            ? localCache.testimonials.filter((t) => t.published)
+            : testimonialsData;
+
+      setSiteSettings(resolvedSettings);
+      setProjects(resolvedProjects);
+      setTestimonials(resolvedTestimonials);
     } finally {
       setLoadingPublicData(false);
     }

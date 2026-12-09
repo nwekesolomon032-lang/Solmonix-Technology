@@ -99,6 +99,59 @@ function isValidPasscodeRecord(raw: unknown): raw is PasscodeRecord {
   );
 }
 
+function readJsonFromDataDirs<T>(filename: string): T | null {
+  for (const dir of [PRIMARY_DATA_DIR, TMP_DATA_DIR]) {
+    try {
+      const file = path.resolve(dir, filename);
+      if (!file.startsWith(dir + path.sep)) continue;
+      if (fs.existsSync(file)) {
+        return JSON.parse(fs.readFileSync(file, 'utf8')) as T;
+      }
+    } catch {
+      // Try next storage directory
+    }
+  }
+  return null;
+}
+
+function writeJsonToDataDirs(filename: string, data: unknown): { ephemeral: boolean } {
+  const dirs: { dir: string; ephemeral: boolean }[] = [
+    { dir: PRIMARY_DATA_DIR, ephemeral: false },
+    { dir: TMP_DATA_DIR, ephemeral: true },
+  ];
+
+  for (const target of dirs) {
+    try {
+      if (!fs.existsSync(target.dir)) {
+        fs.mkdirSync(target.dir, { recursive: true, mode: 0o700 });
+      }
+      const resolved = path.resolve(target.dir, filename);
+      if (!resolved.startsWith(target.dir + path.sep)) {
+        continue;
+      }
+      fs.writeFileSync(resolved, JSON.stringify(data, null, 2), { mode: 0o600 });
+      return { ephemeral: target.ephemeral };
+    } catch {
+      // Try next storage directory (e.g. read-only Vercel root falls back to /tmp)
+    }
+  }
+  return { ephemeral: true };
+}
+
+function isPrimaryStorageWritable(): boolean {
+  try {
+    if (!fs.existsSync(PRIMARY_DATA_DIR)) {
+      fs.mkdirSync(PRIMARY_DATA_DIR, { recursive: true, mode: 0o700 });
+    }
+    const probe = path.resolve(PRIMARY_DATA_DIR, '.write-probe');
+    fs.writeFileSync(probe, 'ok', { mode: 0o600 });
+    fs.unlinkSync(probe);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function readPasscodeFromDir(dir: string): PasscodeRecord | null {
   try {
     const file = path.resolve(dir, 'admin-passcode.json');
@@ -196,7 +249,7 @@ function setPasscodeCookie(req: Request, res: Response, record: PasscodeRecord):
   const attrs = [
     `${PASSCODE_COOKIE_NAME}=${value}`,
     'HttpOnly',
-    'Path=/api/admin',
+    'Path=/api',
     `Max-Age=${maxAge}`,
   ];
   if (isHttpsRequest(req)) {
@@ -222,27 +275,7 @@ function readActivePasscodeRecord(req?: Request): PasscodeRecord {
 }
 
 function writePasscodeRecord(record: PasscodeRecord): { ephemeral: boolean } {
-  const dirs: { dir: string; ephemeral: boolean }[] = [
-    { dir: PRIMARY_DATA_DIR, ephemeral: false },
-    { dir: TMP_DATA_DIR, ephemeral: true },
-  ];
-
-  for (const target of dirs) {
-    try {
-      if (!fs.existsSync(target.dir)) {
-        fs.mkdirSync(target.dir, { recursive: true, mode: 0o700 });
-      }
-      const resolved = path.resolve(target.dir, 'admin-passcode.json');
-      if (!resolved.startsWith(target.dir + path.sep)) {
-        continue;
-      }
-      fs.writeFileSync(resolved, JSON.stringify(record, null, 2), { mode: 0o600 });
-      return { ephemeral: target.ephemeral };
-    } catch {
-      // Try next storage directory (e.g., read-only deployment falls back to /tmp)
-    }
-  }
-  return { ephemeral: true };
+  return writeJsonToDataDirs('admin-passcode.json', record);
 }
 
 function verifyPasswordAgainstRecord(candidate: string, record: PasscodeRecord): boolean {
@@ -254,6 +287,22 @@ function verifyPasswordAgainstRecord(candidate: string, record: PasscodeRecord):
 
 function isSameOriginMutationAllowed(req: Request): boolean {
   if (!req.is('application/json')) return false;
+  const origin = req.headers.origin;
+  const host = req.get('host');
+  if (typeof origin === 'string' && host) {
+    try {
+      const originHost = new URL(origin).host;
+      if (originHost !== host) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isSameOriginDeleteAllowed(req: Request): boolean {
   const origin = req.headers.origin;
   const host = req.get('host');
   if (typeof origin === 'string' && host) {
@@ -318,25 +367,34 @@ function verifyAdminBearerToken(req: Request): boolean {
 
 const loginAttempts = new Map<string, { count: number; resetAt: number }>();
 
-function checkLoginRateLimit(ip: string): boolean {
+function checkRateLimit(
+  map: Map<string, { count: number; resetAt: number }>,
+  ip: string,
+  maxCount: number
+): boolean {
   const now = Date.now();
-  const entry = loginAttempts.get(ip);
+  const entry = map.get(ip);
   if (!entry || entry.resetAt <= now) {
-    loginAttempts.set(ip, { count: 0, resetAt: now + 15 * 60 * 1000 });
+    map.set(ip, { count: 0, resetAt: now + 15 * 60 * 1000 });
     return true;
   }
-  return entry.count < 15;
+  return entry.count < maxCount;
 }
 
-function recordFailedLogin(ip: string): void {
+function incrementRateLimit(
+  map: Map<string, { count: number; resetAt: number }>,
+  ip: string
+): void {
   const now = Date.now();
-  const entry = loginAttempts.get(ip);
+  const entry = map.get(ip);
   if (!entry || entry.resetAt <= now) {
-    loginAttempts.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
+    map.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
   } else {
     entry.count += 1;
   }
 }
+
+const inquiryAttempts = new Map<string, { count: number; resetAt: number }>();
 
 let cachedFirebaseConfig: { projectId: string; firestoreDatabaseId: string } | null = null;
 
@@ -376,6 +434,198 @@ function getFirebaseProjectConfig(): { projectId: string; firestoreDatabaseId: s
     }
   }
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// Server CMS Data Store Helpers (Password-Protected Dual Persistence)
+// ---------------------------------------------------------------------------
+const VALID_CATEGORIES = new Set([
+  'Website Design',
+  'Website Development',
+  'Graphic Design',
+  'Logo & Branding',
+  'AI Automation',
+  'Data Analysis',
+  'Video Editing',
+]);
+
+const VALID_MEDIA_CATEGORIES = new Set([
+  'Website Screenshots',
+  'Graphic Designs',
+  'Logos',
+  'Videos',
+  'Project Mockups',
+  'Other',
+]);
+
+const VALID_INQUIRY_STATUSES = new Set([
+  'New',
+  'Contacted',
+  'In Progress',
+  'Completed',
+  'Archived',
+]);
+
+interface CmsDataFile {
+  projects?: Record<string, unknown>[];
+  siteSettings?: Record<string, unknown>;
+  testimonials?: Record<string, unknown>[];
+  media?: Record<string, unknown>[];
+  updatedAt?: string;
+}
+
+interface CmsInquiriesFile {
+  inquiries: Record<string, unknown>[];
+}
+
+function sanitizeSafeUrl(raw: unknown, allowImageDataUrl = false): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (allowImageDataUrl && trimmed.startsWith('data:image/')) {
+    if (
+      trimmed.length <= 700000 &&
+      /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(trimmed)
+    ) {
+      return trimmed;
+    }
+    return '';
+  }
+  const capped = trimmed.slice(0, 1500);
+  if (
+    capped.startsWith('/uploads/') ||
+    capped.startsWith('/api/media-asset/') ||
+    capped.startsWith('/src/assets/') ||
+    capped.startsWith('/assets/')
+  ) {
+    if (capped.includes('..')) return '';
+    return capped;
+  }
+  if (/^https?:\/\//i.test(capped)) {
+    return capped;
+  }
+  return '';
+}
+
+function sanitizeProjectRecord(raw: Record<string, unknown>): Record<string, unknown> | null {
+  const id = String(raw.id || `proj_${Date.now()}`)
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 128);
+  const title = String(raw.title || '').trim().slice(0, 140);
+  const shortDescription = String(raw.shortDescription || '').trim().slice(0, 500);
+  const thumbnailUrl = sanitizeSafeUrl(raw.thumbnailUrl, true);
+  if (title.length < 2 || shortDescription.length < 10 || !thumbnailUrl) {
+    return null;
+  }
+  const category = VALID_CATEGORIES.has(String(raw.category))
+    ? String(raw.category)
+    : 'Website Development';
+  const rawSlug = String(raw.slug || title)
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 140);
+  const screenshots = Array.isArray(raw.screenshots)
+    ? raw.screenshots
+        .map((s) => sanitizeSafeUrl(s, true))
+        .filter(Boolean)
+        .slice(0, 8)
+    : [];
+  const tools = Array.isArray(raw.tools)
+    ? raw.tools
+        .map((t) => String(t || '').trim().slice(0, 60))
+        .filter(Boolean)
+        .slice(0, 15)
+    : [];
+  const now = new Date().toISOString();
+  return {
+    id,
+    title,
+    slug: rawSlug.length >= 2 ? rawSlug : `project-${Date.now()}`,
+    category,
+    shortDescription,
+    thumbnailUrl,
+    screenshots: screenshots.length > 0 ? screenshots : [thumbnailUrl],
+    videoUrl: sanitizeSafeUrl(raw.videoUrl, false),
+    liveUrl: sanitizeSafeUrl(raw.liveUrl, false),
+    clientIndustry: String(raw.clientIndustry || '').trim().slice(0, 140),
+    isDemo: Boolean(raw.isDemo),
+    featured: Boolean(raw.featured),
+    published: raw.published !== false,
+    overview: String(raw.overview || '').trim().slice(0, 3000),
+    challenge: String(raw.challenge || '').trim().slice(0, 3000),
+    solution: String(raw.solution || '').trim().slice(0, 3000),
+    outcome: String(raw.outcome || '').trim().slice(0, 3000),
+    tools,
+    displayOrder: Number(raw.displayOrder) || 1,
+    createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : now,
+    updatedAt: now,
+  };
+}
+
+function sanitizeTestimonialRecord(raw: Record<string, unknown>): Record<string, unknown> | null {
+  const id = String(raw.id || `test_${Date.now()}`)
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 128);
+  const clientName = String(raw.clientName || '').trim().slice(0, 120);
+  const role = String(raw.role || '').trim().slice(0, 120);
+  const company = String(raw.company || '').trim().slice(0, 120);
+  const quote = String(raw.quote || '').trim().slice(0, 1200);
+  if (clientName.length < 2 || role.length < 2 || company.length < 1 || quote.length < 5) {
+    return null;
+  }
+  const now = new Date().toISOString();
+  return {
+    id,
+    clientName,
+    role,
+    company,
+    quote,
+    projectType: String(raw.projectType || '').trim().slice(0, 100),
+    isPlaceholder: Boolean(raw.isPlaceholder),
+    published: raw.published !== false,
+    displayOrder: Number(raw.displayOrder) || 1,
+    createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : now,
+    updatedAt: now,
+  };
+}
+
+function sanitizeMediaRecord(raw: Record<string, unknown>): Record<string, unknown> | null {
+  const id = String(raw.id || `media_${Date.now()}`)
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 128);
+  const title = String(raw.title || '').trim().slice(0, 140);
+  const url = sanitizeSafeUrl(raw.url, true);
+  if (!title || !url) return null;
+  const category = VALID_MEDIA_CATEGORIES.has(String(raw.category))
+    ? String(raw.category)
+    : 'Other';
+  return {
+    id,
+    title,
+    category,
+    url,
+    mimeType: String(raw.mimeType || 'image/webp').trim().slice(0, 100),
+    sizeBytes: Math.max(0, Number(raw.sizeBytes) || 0),
+    createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : new Date().toISOString(),
+  };
+}
+
+function readCmsDataFile(): CmsDataFile {
+  return readJsonFromDataDirs<CmsDataFile>('cms-data.json') || {};
+}
+
+function writeCmsDataFile(data: CmsDataFile): { ephemeral: boolean } {
+  data.updatedAt = new Date().toISOString();
+  return writeJsonToDataDirs('cms-data.json', data);
+}
+
+function readCmsInquiriesFile(): CmsInquiriesFile {
+  return readJsonFromDataDirs<CmsInquiriesFile>('cms-inquiries.json') || { inquiries: [] };
+}
+
+function writeCmsInquiriesFile(data: CmsInquiriesFile): { ephemeral: boolean } {
+  return writeJsonToDataDirs('cms-inquiries.json', data);
 }
 
 const SOLMONIX_SYSTEM_INSTRUCTION = `You are the SOLMONIX TECHNOLOGY Project Assistant, representing an independent Digital Solutions Specialist, Creative Designer, and Technology Professional with 4 years of professional experience.
@@ -468,14 +718,112 @@ export function registerApiRoutes(app: Express): void {
     }
   });
 
-  // CMS Password Authentication Routes (scrypt + timingSafeEqual + HMAC Bearer token)
+  // -------------------------------------------------------------------------
+  // Public CMS Content & Client Inquiry Relay Routes
+  // -------------------------------------------------------------------------
+  app.get('/api/cms/public', (_req: Request, res: Response) => {
+    const store = readCmsDataFile();
+    const publishedProjects = Array.isArray(store.projects)
+      ? store.projects
+          .filter((p) => p && p.published !== false)
+          .sort((a, b) => (Number(a.displayOrder) || 99) - (Number(b.displayOrder) || 99))
+      : null;
+    const publishedTestimonials = Array.isArray(store.testimonials)
+      ? store.testimonials
+          .filter((t) => t && t.published !== false)
+          .sort((a, b) => (Number(a.displayOrder) || 99) - (Number(b.displayOrder) || 99))
+      : null;
+
+    return res.json({
+      hasProjects: Array.isArray(store.projects),
+      projects: publishedProjects || [],
+      hasSettings: Boolean(store.siteSettings),
+      siteSettings: store.siteSettings || null,
+      hasTestimonials: Array.isArray(store.testimonials),
+      testimonials: publishedTestimonials || [],
+      updatedAt: store.updatedAt || null,
+    });
+  });
+
+  app.post('/api/inquiries', (req: Request, res: Response) => {
+    if (!isSameOriginMutationAllowed(req)) {
+      return res.status(403).json({ error: 'Invalid request origin or format.' });
+    }
+    const clientIp = req.ip || 'unknown';
+    if (!checkRateLimit(inquiryAttempts, clientIp, 25)) {
+      return res.status(429).json({ error: 'Too many submissions. Please wait a few minutes.' });
+    }
+    incrementRateLimit(inquiryAttempts, clientIp);
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const fullName = String(body.fullName || '').trim().slice(0, 120);
+    const email = String(body.email || '').trim().slice(0, 160);
+    const phone = String(body.phone || '').trim().slice(0, 40);
+    const businessName = String(body.businessName || '').trim().slice(0, 140);
+    const serviceRequired = String(body.serviceRequired || '').trim().slice(0, 80);
+    const budget = String(body.budget || '').trim().slice(0, 80);
+    const timeline = String(body.timeline || '').trim().slice(0, 80);
+    const description = String(body.description || '').trim().slice(0, 4000);
+    const attachmentName = String(body.attachmentName || '').trim().slice(0, 200);
+    const attachmentUrl = sanitizeSafeUrl(body.attachmentUrl, false);
+    const source =
+      body.source === 'project_assistant' ? 'project_assistant' : 'contact_form';
+
+    if (
+      fullName.length < 2 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+      phone.replace(/\D/g, '').length < 7 ||
+      serviceRequired.length < 2 ||
+      !budget ||
+      !timeline ||
+      description.length < 10
+    ) {
+      return res.status(400).json({ error: 'Invalid client inquiry fields.' });
+    }
+
+    const rawId = typeof body.id === 'string' ? body.id.trim() : '';
+    const id = /^[a-zA-Z0-9_-]{1,128}$/.test(rawId)
+      ? rawId
+      : `inq_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const now = new Date().toISOString();
+
+    const record = {
+      id,
+      fullName,
+      email,
+      phone,
+      businessName,
+      serviceRequired,
+      budget,
+      timeline,
+      description,
+      attachmentName,
+      attachmentUrl,
+      source,
+      status: 'New',
+      notes: '',
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const file = readCmsInquiriesFile();
+    const deduped = file.inquiries.filter((i) => i.id !== id);
+    file.inquiries = [record, ...deduped].slice(0, 200);
+    writeCmsInquiriesFile(file);
+
+    return res.status(201).json({ ok: true, id });
+  });
+
+  // -------------------------------------------------------------------------
+  // Password-Authenticated CMS Admin Routes
+  // -------------------------------------------------------------------------
   app.post('/api/admin/login', (req: Request, res: Response) => {
     if (!isSameOriginMutationAllowed(req)) {
       return res.status(403).json({ error: 'Cross-origin or invalid request format blocked.' });
     }
 
     const clientIp = req.ip || 'unknown';
-    if (!checkLoginRateLimit(clientIp)) {
+    if (!checkRateLimit(loginAttempts, clientIp, 15)) {
       return res.status(429).json({
         error: 'Too many login attempts. Please wait 15 minutes and try again.',
       });
@@ -488,7 +836,7 @@ export function registerApiRoutes(app: Express): void {
 
     const activeRecord = readActivePasscodeRecord(req);
     if (!verifyPasswordAgainstRecord(password, activeRecord)) {
-      recordFailedLogin(clientIp);
+      incrementRateLimit(loginAttempts, clientIp);
       return res.status(401).json({ error: 'Incorrect CMS password.' });
     }
 
@@ -507,6 +855,7 @@ export function registerApiRoutes(app: Express): void {
     return res.json({
       authenticated: true,
       envManaged: false,
+      storagePersistent: isPrimaryStorageWritable(),
     });
   });
 
@@ -552,6 +901,292 @@ export function registerApiRoutes(app: Express): void {
     return res.json({ ok: true, token, expiresAt, ephemeral });
   });
 
+  app.get('/api/cms/workspace', (req: Request, res: Response) => {
+    if (!verifyAdminBearerToken(req)) {
+      return res.status(401).json({ error: 'CMS session expired. Please unlock again.' });
+    }
+    const store = readCmsDataFile();
+    const inqFile = readCmsInquiriesFile();
+    return res.json({
+      hasProjects: Array.isArray(store.projects),
+      projects: Array.isArray(store.projects)
+        ? [...store.projects].sort(
+            (a, b) => (Number(a.displayOrder) || 99) - (Number(b.displayOrder) || 99)
+          )
+        : [],
+      siteSettings: store.siteSettings || null,
+      hasTestimonials: Array.isArray(store.testimonials),
+      testimonials: Array.isArray(store.testimonials)
+        ? [...store.testimonials].sort(
+            (a, b) => (Number(a.displayOrder) || 99) - (Number(b.displayOrder) || 99)
+          )
+        : [],
+      media: Array.isArray(store.media) ? store.media : [],
+      inquiries: inqFile.inquiries || [],
+      storagePersistent: isPrimaryStorageWritable(),
+    });
+  });
+
+  app.post('/api/cms/projects', (req: Request, res: Response) => {
+    if (!isSameOriginMutationAllowed(req)) {
+      return res.status(403).json({ error: 'Cross-origin or invalid request format blocked.' });
+    }
+    if (!verifyAdminBearerToken(req)) {
+      return res.status(401).json({ error: 'CMS session expired. Please unlock again.' });
+    }
+
+    const { project, seedProjects } = (req.body ?? {}) as {
+      project?: Record<string, unknown>;
+      seedProjects?: Record<string, unknown>[];
+    };
+    if (!project || typeof project !== 'object') {
+      return res.status(400).json({ error: 'Invalid project payload.' });
+    }
+
+    const cleanProject = sanitizeProjectRecord(project);
+    if (!cleanProject) {
+      return res.status(400).json({
+        error: 'Project requires a valid title, thumbnail image, and 10+ character highlight.',
+      });
+    }
+
+    const store = readCmsDataFile();
+    let list: Record<string, unknown>[] = Array.isArray(store.projects)
+      ? store.projects
+      : Array.isArray(seedProjects)
+        ? seedProjects
+            .map((p) => sanitizeProjectRecord(p))
+            .filter((p): p is Record<string, unknown> => Boolean(p))
+        : [];
+
+    const idx = list.findIndex((p) => p.id === cleanProject.id);
+    if (idx >= 0) {
+      list[idx] = { ...cleanProject, createdAt: list[idx].createdAt || cleanProject.createdAt };
+    } else {
+      list = [cleanProject, ...list];
+    }
+
+    store.projects = list.slice(0, 100);
+    const { ephemeral } = writeCmsDataFile(store);
+    return res.json({ ok: true, project: cleanProject, ephemeral });
+  });
+
+  app.put('/api/cms/projects/sync', (req: Request, res: Response) => {
+    if (!isSameOriginMutationAllowed(req)) {
+      return res.status(403).json({ error: 'Cross-origin or invalid request format blocked.' });
+    }
+    if (!verifyAdminBearerToken(req)) {
+      return res.status(401).json({ error: 'CMS session expired. Please unlock again.' });
+    }
+    const { projects } = (req.body ?? {}) as { projects?: Record<string, unknown>[] };
+    if (!Array.isArray(projects)) {
+      return res.status(400).json({ error: 'Invalid projects array.' });
+    }
+    const clean = projects
+      .map((p) => (p && typeof p === 'object' ? sanitizeProjectRecord(p) : null))
+      .filter((p): p is Record<string, unknown> => Boolean(p))
+      .slice(0, 100);
+
+    const store = readCmsDataFile();
+    store.projects = clean;
+    const { ephemeral } = writeCmsDataFile(store);
+    return res.json({ ok: true, count: clean.length, ephemeral });
+  });
+
+  app.delete('/api/cms/projects/:projectId', (req: Request, res: Response) => {
+    if (!isSameOriginDeleteAllowed(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked.' });
+    }
+    if (!verifyAdminBearerToken(req)) {
+      return res.status(401).json({ error: 'CMS session expired. Please unlock again.' });
+    }
+    const { projectId } = req.params;
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(projectId)) {
+      return res.status(400).json({ error: 'Invalid project identifier.' });
+    }
+
+    const store = readCmsDataFile();
+    const list = Array.isArray(store.projects) ? store.projects : [];
+    store.projects = list.filter((p) => p.id !== projectId);
+    const { ephemeral } = writeCmsDataFile(store);
+    return res.json({ ok: true, ephemeral });
+  });
+
+  app.post('/api/cms/media', (req: Request, res: Response) => {
+    if (!isSameOriginMutationAllowed(req)) {
+      return res.status(403).json({ error: 'Cross-origin or invalid request format blocked.' });
+    }
+    if (!verifyAdminBearerToken(req)) {
+      return res.status(401).json({ error: 'CMS session expired. Please unlock again.' });
+    }
+    const clean = sanitizeMediaRecord((req.body ?? {}) as Record<string, unknown>);
+    if (!clean) {
+      return res.status(400).json({ error: 'Invalid media asset payload.' });
+    }
+    const store = readCmsDataFile();
+    const list = Array.isArray(store.media) ? store.media : [];
+    store.media = [clean, ...list.filter((m) => m.id !== clean.id)].slice(0, 100);
+    const { ephemeral } = writeCmsDataFile(store);
+    return res.status(201).json({ ok: true, media: clean, ephemeral });
+  });
+
+  app.delete('/api/cms/media/:mediaId', (req: Request, res: Response) => {
+    if (!isSameOriginDeleteAllowed(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked.' });
+    }
+    if (!verifyAdminBearerToken(req)) {
+      return res.status(401).json({ error: 'CMS session expired. Please unlock again.' });
+    }
+    const { mediaId } = req.params;
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(mediaId)) {
+      return res.status(400).json({ error: 'Invalid media identifier.' });
+    }
+    const store = readCmsDataFile();
+    store.media = (Array.isArray(store.media) ? store.media : []).filter(
+      (m) => m.id !== mediaId
+    );
+    const { ephemeral } = writeCmsDataFile(store);
+    return res.json({ ok: true, ephemeral });
+  });
+
+  app.post('/api/cms/settings', (req: Request, res: Response) => {
+    if (!isSameOriginMutationAllowed(req)) {
+      return res.status(403).json({ error: 'Cross-origin or invalid request format blocked.' });
+    }
+    if (!verifyAdminBearerToken(req)) {
+      return res.status(401).json({ error: 'CMS session expired. Please unlock again.' });
+    }
+    const raw = (req.body ?? {}) as Record<string, unknown>;
+    if (!raw.heroHeadline || !raw.contactEmail) {
+      return res.status(400).json({ error: 'Missing required website settings fields.' });
+    }
+    const portrait = sanitizeSafeUrl(raw.founderPortraitUrl, true);
+    const cleanSettings = {
+      ...raw,
+      heroLabel: String(raw.heroLabel || '').trim().slice(0, 120),
+      heroHeadline: String(raw.heroHeadline || '').trim().slice(0, 240),
+      heroSubheadline: String(raw.heroSubheadline || '').trim().slice(0, 600),
+      availabilityText: String(raw.availabilityText || '').trim().slice(0, 160),
+      introHeadline: String(raw.introHeadline || '').trim().slice(0, 200),
+      introBody: String(raw.introBody || '').trim().slice(0, 1200),
+      aboutHeadline: String(raw.aboutHeadline || '').trim().slice(0, 200),
+      aboutBio: String(raw.aboutBio || '').trim().slice(0, 2500),
+      aboutPhilosophy: String(raw.aboutPhilosophy || '').trim().slice(0, 2000),
+      aboutApproach: String(raw.aboutApproach || '').trim().slice(0, 2000),
+      founderPortraitUrl: portrait || '/assets/aistudio/file_0000000054d08210a42b676004f72b1e_9b1a7fcd.png',
+      contactEmail: String(raw.contactEmail || '').trim().slice(0, 160),
+      primaryPhone: String(raw.primaryPhone || '').trim().slice(0, 40),
+      altPhone: String(raw.altPhone || '').trim().slice(0, 40),
+      whatsappNumber: String(raw.whatsappNumber || '').trim().slice(0, 40),
+      updatedAt: new Date().toISOString(),
+    };
+
+    const store = readCmsDataFile();
+    store.siteSettings = cleanSettings;
+    const { ephemeral } = writeCmsDataFile(store);
+    return res.json({ ok: true, siteSettings: cleanSettings, ephemeral });
+  });
+
+  app.post('/api/cms/testimonials', (req: Request, res: Response) => {
+    if (!isSameOriginMutationAllowed(req)) {
+      return res.status(403).json({ error: 'Cross-origin or invalid request format blocked.' });
+    }
+    if (!verifyAdminBearerToken(req)) {
+      return res.status(401).json({ error: 'CMS session expired. Please unlock again.' });
+    }
+    const { testimonial, seedTestimonials } = (req.body ?? {}) as {
+      testimonial?: Record<string, unknown>;
+      seedTestimonials?: Record<string, unknown>[];
+    };
+    const clean = testimonial ? sanitizeTestimonialRecord(testimonial) : null;
+    if (!clean) {
+      return res.status(400).json({ error: 'Invalid testimonial details.' });
+    }
+    const store = readCmsDataFile();
+    const list = Array.isArray(store.testimonials)
+      ? store.testimonials
+      : Array.isArray(seedTestimonials)
+        ? seedTestimonials
+            .map((t) => sanitizeTestimonialRecord(t))
+            .filter((t): t is Record<string, unknown> => Boolean(t))
+        : [];
+    const idx = list.findIndex((t) => t.id === clean.id);
+    if (idx >= 0) {
+      list[idx] = { ...clean, createdAt: list[idx].createdAt || clean.createdAt };
+    } else {
+      list.push(clean);
+    }
+    store.testimonials = list.slice(0, 50);
+    const { ephemeral } = writeCmsDataFile(store);
+    return res.json({ ok: true, testimonial: clean, ephemeral });
+  });
+
+  app.delete('/api/cms/testimonials/:id', (req: Request, res: Response) => {
+    if (!isSameOriginDeleteAllowed(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked.' });
+    }
+    if (!verifyAdminBearerToken(req)) {
+      return res.status(401).json({ error: 'CMS session expired. Please unlock again.' });
+    }
+    const { id } = req.params;
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) {
+      return res.status(400).json({ error: 'Invalid testimonial identifier.' });
+    }
+    const store = readCmsDataFile();
+    store.testimonials = (Array.isArray(store.testimonials) ? store.testimonials : []).filter(
+      (t) => t.id !== id
+    );
+    const { ephemeral } = writeCmsDataFile(store);
+    return res.json({ ok: true, ephemeral });
+  });
+
+  app.patch('/api/cms/inquiries/:inquiryId', (req: Request, res: Response) => {
+    if (!isSameOriginMutationAllowed(req)) {
+      return res.status(403).json({ error: 'Cross-origin or invalid request format blocked.' });
+    }
+    if (!verifyAdminBearerToken(req)) {
+      return res.status(401).json({ error: 'CMS session expired. Please unlock again.' });
+    }
+    const { inquiryId } = req.params;
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(inquiryId)) {
+      return res.status(400).json({ error: 'Invalid inquiry identifier.' });
+    }
+    const { status, notes } = (req.body ?? {}) as { status?: string; notes?: string };
+    if (!status || !VALID_INQUIRY_STATUSES.has(status)) {
+      return res.status(400).json({ error: 'Invalid inquiry status.' });
+    }
+    const file = readCmsInquiriesFile();
+    file.inquiries = file.inquiries.map((inq) =>
+      inq.id === inquiryId
+        ? {
+            ...inq,
+            status,
+            notes: String(notes || '').slice(0, 4000),
+            updatedAt: new Date().toISOString(),
+          }
+        : inq
+    );
+    writeCmsInquiriesFile(file);
+    return res.json({ ok: true });
+  });
+
+  app.delete('/api/cms/inquiries/:inquiryId', (req: Request, res: Response) => {
+    if (!isSameOriginDeleteAllowed(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked.' });
+    }
+    if (!verifyAdminBearerToken(req)) {
+      return res.status(401).json({ error: 'CMS session expired. Please unlock again.' });
+    }
+    const { inquiryId } = req.params;
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(inquiryId)) {
+      return res.status(400).json({ error: 'Invalid inquiry identifier.' });
+    }
+    const file = readCmsInquiriesFile();
+    file.inquiries = file.inquiries.filter((inq) => inq.id !== inquiryId);
+    writeCmsInquiriesFile(file);
+    return res.json({ ok: true });
+  });
+
   // Safe file upload endpoint for inquiry attachments and admin media library
   app.post('/api/upload', (req: Request, res: Response) => {
     try {
@@ -591,7 +1226,7 @@ export function registerApiRoutes(app: Express): void {
         return res.status(501).json({
           code: 'READONLY_STORAGE',
           error:
-            'Direct disk upload is unavailable on read-only serverless hosting. Images will automatically optimize and store in Cloud Firestore.',
+            'Direct disk upload is unavailable on read-only serverless hosting. Images will automatically optimize in the CMS.',
         });
       }
 
@@ -612,7 +1247,7 @@ export function registerApiRoutes(app: Express): void {
         return res.status(501).json({
           code: 'READONLY_STORAGE',
           error:
-            'Direct disk upload is unavailable on read-only serverless hosting. Images will automatically optimize and store in Cloud Firestore.',
+            'Direct disk upload is unavailable on read-only serverless hosting. Images will automatically optimize in the CMS.',
         });
       }
 

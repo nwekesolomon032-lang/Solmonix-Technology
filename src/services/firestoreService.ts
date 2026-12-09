@@ -201,6 +201,25 @@ export async function submitClientInquiry(payload: CreateInquiryPayload): Promis
   const inquiryId = makeSafeId('inq');
   const path = `inquiries/${inquiryId}`;
 
+  const relayPromise = fetch('/api/inquiries', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      id: inquiryId,
+      fullName,
+      email,
+      phone,
+      businessName,
+      serviceRequired,
+      budget,
+      timeline,
+      description,
+      attachmentName,
+      attachmentUrl,
+      source: payload.source,
+    }),
+  }).catch(() => null);
+
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
   try {
     const writePromise = setDoc(doc(db, 'inquiries', inquiryId), {
@@ -231,9 +250,13 @@ export async function submitClientInquiry(payload: CreateInquiryPayload): Promis
       }, 15000);
     });
 
-    await Promise.race([writePromise, timeoutPromise]);
+    await Promise.all([Promise.race([writePromise, timeoutPromise]), relayPromise]);
     return inquiryId;
   } catch (error) {
+    const relayRes = await relayPromise;
+    if (relayRes && relayRes.ok) {
+      return inquiryId;
+    }
     if (error instanceof InquiryTimeoutError) {
       throw error;
     }
@@ -1031,4 +1054,285 @@ export async function sendAssistantChat(
     'AI Advisor is unavailable right now.'
   );
   return data.reply;
+}
+
+// ---------------------------------------------------------------------------
+// Password-Authenticated CMS Server Persistence & Browser Cache
+// ---------------------------------------------------------------------------
+export interface PublicCmsResponse {
+  hasProjects: boolean;
+  projects: ProjectItem[];
+  hasSettings: boolean;
+  siteSettings: WebsiteSettings | null;
+  hasTestimonials: boolean;
+  testimonials: TestimonialItem[];
+  updatedAt: string | null;
+}
+
+export interface CmsWorkspaceResponse {
+  hasProjects: boolean;
+  projects: ProjectItem[];
+  siteSettings: WebsiteSettings | null;
+  hasTestimonials: boolean;
+  testimonials: TestimonialItem[];
+  media: MediaItem[];
+  inquiries: ClientInquiry[];
+  storagePersistent: boolean;
+}
+
+export async function fetchPublicCmsState(): Promise<PublicCmsResponse | null> {
+  try {
+    const res = await fetch('/api/cms/public');
+    if (!res.ok) return null;
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (!ct.includes('application/json')) return null;
+    return (await res.json()) as PublicCmsResponse;
+  } catch {
+    return null;
+  }
+}
+
+export async function verifyCmsSessionToken(token: string): Promise<{
+  authenticated: boolean;
+  storagePersistent?: boolean;
+}> {
+  try {
+    const res = await fetch('/api/admin/session', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return { authenticated: false };
+    return (await res.json()) as { authenticated: boolean; storagePersistent?: boolean };
+  } catch {
+    return { authenticated: false };
+  }
+}
+
+export async function cmsFetchWorkspace(token: string): Promise<CmsWorkspaceResponse> {
+  const res = await fetch('/api/cms/workspace', {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return safeParseJson<CmsWorkspaceResponse & { error?: string }>(
+    res,
+    'Unable to load CMS workspace.'
+  );
+}
+
+export async function cmsSaveProject(
+  token: string,
+  project: Omit<ProjectItem, 'id' | 'createdAt' | 'updatedAt'> & { id?: string },
+  seedProjects?: ProjectItem[]
+): Promise<{ ok: boolean; project: ProjectItem; ephemeral?: boolean }> {
+  const res = await fetch('/api/cms/projects', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ project, seedProjects }),
+  });
+  return safeParseJson<{ ok: boolean; project: ProjectItem; ephemeral?: boolean; error?: string }>(
+    res,
+    'Failed to save project.'
+  );
+}
+
+export async function cmsSyncProjects(
+  token: string,
+  projects: ProjectItem[]
+): Promise<{ ok: boolean; count: number; ephemeral?: boolean }> {
+  const res = await fetch('/api/cms/projects/sync', {
+    method: 'PUT',
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ projects }),
+  });
+  return safeParseJson<{ ok: boolean; count: number; ephemeral?: boolean; error?: string }>(
+    res,
+    'Failed to sync portfolio projects.'
+  );
+}
+
+export async function cmsDeleteProject(
+  token: string,
+  projectId: string
+): Promise<{ ok: boolean; ephemeral?: boolean }> {
+  const res = await fetch(`/api/cms/projects/${encodeURIComponent(projectId)}`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+    headers: {
+      'X-Requested-With': 'XMLHttpRequest',
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  return safeParseJson<{ ok: boolean; ephemeral?: boolean; error?: string }>(
+    res,
+    'Failed to delete project.'
+  );
+}
+
+export async function cmsCreateMedia(
+  token: string,
+  item: { title: string; category: MediaCategory; url: string; mimeType: string; sizeBytes: number }
+): Promise<{ ok: boolean; media: MediaItem; ephemeral?: boolean }> {
+  const res = await fetch('/api/cms/media', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(item),
+  });
+  return safeParseJson<{ ok: boolean; media: MediaItem; ephemeral?: boolean; error?: string }>(
+    res,
+    'Failed to save media item.'
+  );
+}
+
+export async function cmsDeleteMedia(
+  token: string,
+  mediaId: string
+): Promise<{ ok: boolean }> {
+  const res = await fetch(`/api/cms/media/${encodeURIComponent(mediaId)}`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+    headers: {
+      'X-Requested-With': 'XMLHttpRequest',
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  return safeParseJson<{ ok: boolean; error?: string }>(res, 'Failed to delete media.');
+}
+
+export async function cmsSaveSiteSettings(
+  token: string,
+  settings: WebsiteSettings
+): Promise<{ ok: boolean; siteSettings: WebsiteSettings; ephemeral?: boolean }> {
+  const res = await fetch('/api/cms/settings', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(settings),
+  });
+  return safeParseJson<{
+    ok: boolean;
+    siteSettings: WebsiteSettings;
+    ephemeral?: boolean;
+    error?: string;
+  }>(res, 'Failed to save website settings.');
+}
+
+export async function cmsSaveTestimonial(
+  token: string,
+  testimonial: Omit<TestimonialItem, 'id' | 'createdAt' | 'updatedAt'> & { id?: string },
+  seedTestimonials?: TestimonialItem[]
+): Promise<{ ok: boolean; testimonial: TestimonialItem; ephemeral?: boolean }> {
+  const res = await fetch('/api/cms/testimonials', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ testimonial, seedTestimonials }),
+  });
+  return safeParseJson<{
+    ok: boolean;
+    testimonial: TestimonialItem;
+    ephemeral?: boolean;
+    error?: string;
+  }>(res, 'Failed to save testimonial.');
+}
+
+export async function cmsDeleteTestimonial(
+  token: string,
+  testimonialId: string
+): Promise<{ ok: boolean }> {
+  const res = await fetch(`/api/cms/testimonials/${encodeURIComponent(testimonialId)}`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+    headers: {
+      'X-Requested-With': 'XMLHttpRequest',
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  return safeParseJson<{ ok: boolean; error?: string }>(res, 'Failed to delete testimonial.');
+}
+
+export async function cmsUpdateInquiry(
+  token: string,
+  inquiryId: string,
+  updates: { status: InquiryStatus; notes: string }
+): Promise<{ ok: boolean }> {
+  const res = await fetch(`/api/cms/inquiries/${encodeURIComponent(inquiryId)}`, {
+    method: 'PATCH',
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(updates),
+  });
+  return safeParseJson<{ ok: boolean; error?: string }>(res, 'Failed to update inquiry.');
+}
+
+export async function cmsDeleteInquiry(
+  token: string,
+  inquiryId: string
+): Promise<{ ok: boolean }> {
+  const res = await fetch(`/api/cms/inquiries/${encodeURIComponent(inquiryId)}`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+    headers: {
+      'X-Requested-With': 'XMLHttpRequest',
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  return safeParseJson<{ ok: boolean; error?: string }>(res, 'Failed to delete inquiry.');
+}
+
+const LOCAL_CMS_CACHE_KEY = 'solmonix_cms_cache_v1';
+
+export interface LocalCmsCache {
+  projects?: ProjectItem[];
+  siteSettings?: WebsiteSettings;
+  testimonials?: TestimonialItem[];
+  media?: MediaItem[];
+}
+
+export function readLocalCmsCache(): LocalCmsCache {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(LOCAL_CMS_CACHE_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as LocalCmsCache;
+  } catch {
+    return {};
+  }
+}
+
+export function writeLocalCmsCache(partial: Partial<LocalCmsCache>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const existing = readLocalCmsCache();
+    window.localStorage.setItem(
+      LOCAL_CMS_CACHE_KEY,
+      JSON.stringify({ ...existing, ...partial })
+    );
+  } catch {
+    // Ignore storage quota errors cleanly
+  }
 }

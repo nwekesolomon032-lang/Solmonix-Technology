@@ -10,6 +10,7 @@ import {
   Cloud,
   Copy,
   Database,
+  Download,
   ExternalLink,
   Eye,
   EyeOff,
@@ -54,9 +55,21 @@ import {
   adminUpdateInquiry,
   BackendUnavailableError,
   changeCmsPassword,
+  cmsCreateMedia,
+  cmsDeleteInquiry,
+  cmsDeleteMedia,
+  cmsDeleteTestimonial,
+  cmsFetchWorkspace,
+  cmsSaveProject,
+  cmsSaveSiteSettings,
+  cmsSaveTestimonial,
+  cmsSyncProjects,
+  cmsUpdateInquiry,
   extractReadableError,
   loginCmsWithPassword,
+  readLocalCmsCache,
   uploadPortfolioImage,
+  writeLocalCmsCache,
 } from '../services/firestoreService';
 import {
   ClientInquiry,
@@ -160,6 +173,7 @@ export const AdminDashboardPage: React.FC = () => {
   );
 
   const [loadingAdminData, setLoadingAdminData] = useState(false);
+  const [storagePersistent, setStoragePersistent] = useState<boolean>(true);
   const [bannerMessage, setBannerMessage] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -256,42 +270,114 @@ export const AdminDashboardPage: React.FC = () => {
   }, [siteSettings]);
 
   useEffect(() => {
-    if (!isAdmin) {
+    if (!cmsToken && !isAdmin) {
       setProjectsList(publicProjects);
       setTestimonialsList(publicTestimonials);
     }
-  }, [isAdmin, publicProjects, publicTestimonials]);
+  }, [cmsToken, isAdmin, publicProjects, publicTestimonials]);
 
   const loadAdminWorkspace = useCallback(async () => {
-    if (!isAdmin) return;
+    if (!cmsToken) return;
     setLoadingAdminData(true);
     try {
-      const [projs, inqs, meds, tests] = await Promise.all([
-        adminFetchAllProjects(),
-        adminFetchInquiries(),
-        adminFetchMedia(),
-        adminFetchTestimonials(),
+      const localCache = readLocalCmsCache();
+      const wsPromise = cmsFetchWorkspace(cmsToken).catch(() => null);
+
+      const [ws, firestoreResults] = await Promise.all([
+        wsPromise,
+        isAdmin
+          ? Promise.allSettled([
+              adminFetchAllProjects(),
+              adminFetchInquiries(),
+              adminFetchMedia(),
+              adminFetchTestimonials(),
+            ])
+          : Promise.resolve(null),
       ]);
-      setHasCloudProjects(projs.length > 0);
-      setProjectsList(projs.length > 0 ? projs : publicProjects);
-      setInquiriesList(inqs);
-      setMediaList(meds);
-      setTestimonialsList(tests.length > 0 ? tests : publicTestimonials);
+
+      if (ws) {
+        setStoragePersistent(ws.storagePersistent);
+      }
+
+      const fsProjs =
+        firestoreResults?.[0]?.status === 'fulfilled' ? firestoreResults[0].value : [];
+      const fsInqs =
+        firestoreResults?.[1]?.status === 'fulfilled' ? firestoreResults[1].value : [];
+      const fsMeds =
+        firestoreResults?.[2]?.status === 'fulfilled' ? firestoreResults[2].value : [];
+      const fsTests =
+        firestoreResults?.[3]?.status === 'fulfilled' ? firestoreResults[3].value : [];
+
+      setHasCloudProjects(fsProjs.length > 0);
+
+      const resolvedProjects =
+        isAdmin && fsProjs.length > 0
+          ? fsProjs
+          : ws?.hasProjects
+            ? ws.projects
+            : localCache.projects && localCache.projects.length > 0
+              ? localCache.projects
+              : publicProjects;
+
+      const inquiryMap = new Map<string, ClientInquiry>();
+      for (const item of ws?.inquiries || []) {
+        if (item?.id) inquiryMap.set(item.id, item);
+      }
+      for (const item of fsInqs) {
+        if (item?.id) inquiryMap.set(item.id, item);
+      }
+      const mergedInquiries = Array.from(inquiryMap.values()).sort((a, b) =>
+        (b.createdAt || '').localeCompare(a.createdAt || '')
+      );
+
+      const mediaMap = new Map<string, MediaItem>();
+      for (const item of localCache.media || []) {
+        if (item?.id) mediaMap.set(item.id, item);
+      }
+      for (const item of ws?.media || []) {
+        if (item?.id) mediaMap.set(item.id, item);
+      }
+      for (const item of fsMeds) {
+        if (item?.id) mediaMap.set(item.id, item);
+      }
+      const mergedMedia = Array.from(mediaMap.values()).sort((a, b) =>
+        (b.createdAt || '').localeCompare(a.createdAt || '')
+      );
+
+      const resolvedTestimonials =
+        isAdmin && fsTests.length > 0
+          ? fsTests
+          : ws?.hasTestimonials
+            ? ws.testimonials
+            : localCache.testimonials && localCache.testimonials.length > 0
+              ? localCache.testimonials
+              : publicTestimonials;
+
+      setProjectsList(resolvedProjects);
+      setInquiriesList(mergedInquiries);
+      setMediaList(mergedMedia);
+      setTestimonialsList(resolvedTestimonials);
+
+      if (ws?.siteSettings) {
+        setSettingsDraft({ ...DEFAULT_SITE_SETTINGS, ...ws.siteSettings });
+      } else if (localCache.siteSettings) {
+        setSettingsDraft({ ...DEFAULT_SITE_SETTINGS, ...localCache.siteSettings });
+      }
     } catch (err) {
       setBannerMessage({
         type: 'error',
-        text: extractReadableError(err, 'Failed to load Firestore records.'),
+        text: extractReadableError(err, 'Failed to load CMS workspace records.'),
       });
     } finally {
       setLoadingAdminData(false);
     }
-  }, [isAdmin, publicProjects, publicTestimonials]);
+  }, [cmsToken, isAdmin, publicProjects, publicTestimonials]);
 
   useEffect(() => {
-    if (cmsToken && authReady && isAdmin) {
+    if (cmsToken) {
       loadAdminWorkspace();
     }
-  }, [cmsToken, authReady, isAdmin, loadAdminWorkspace]);
+  }, [cmsToken, isAdmin, authReady, loadAdminWorkspace]);
 
   // Password Gate Submit
   const handleUnlockCms = async (e: React.FormEvent) => {
@@ -413,7 +499,7 @@ export const AdminDashboardPage: React.FC = () => {
         type: 'success',
         text:
           uploaded.storedInCloud === false
-            ? `Prepared ${uploaded.filename}. Connect Google Account above before publishing to save permanently in Cloud Firestore.`
+            ? `Prepared optimized "${uploaded.filename}" ready for portfolio publishing.`
             : `Uploaded ${uploaded.filename} successfully.`,
       });
     } catch (err) {
@@ -531,38 +617,41 @@ export const AdminDashboardPage: React.FC = () => {
         overview: projectForm.overview.trim() || cleanShortDesc,
       };
 
-      if (isAdmin) {
-        await adminSaveProject(payload, actorEmail);
-        await Promise.all([loadAdminWorkspace(), refreshPublicData()]);
-        setBannerMessage({
-          type: 'success',
-          text: `"${payload.title}" saved permanently in Cloud Firestore and published live.`,
-        });
-      } else {
-        const localItem: ProjectItem = {
-          ...payload,
-          id: payload.id || `local_${Date.now()}`,
-        };
-        setProjectsList((prev) => {
-          const exists = prev.some((p) => p.id === localItem.id);
-          return exists
-            ? prev.map((p) => (p.id === localItem.id ? localItem : p))
-            : [localItem, ...prev];
-        });
-        setPublicProjects((prev) => {
-          const exists = prev.some((p) => p.id === localItem.id);
-          const next = exists
-            ? prev.map((p) => (p.id === localItem.id ? localItem : p))
-            : [localItem, ...prev];
-          return next.filter((p) => p.published);
-        });
-        setBannerMessage({
-          type: 'success',
-          text: `"${payload.title}" added to your live preview portfolio. Connect Google Account above to save permanently in Cloud Firestore.`,
-        });
+      const projectId = (payload.id || `proj_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '_');
+      const fullRecord: ProjectItem = {
+        ...payload,
+        id: projectId,
+        createdAt:
+          projectsList.find((p) => p.id === projectId)?.createdAt ||
+          new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      const nextProjects = projectsList.some((p) => p.id === projectId)
+        ? projectsList.map((p) => (p.id === projectId ? fullRecord : p))
+        : [fullRecord, ...projectsList];
+
+      setProjectsList(nextProjects);
+      setPublicProjects(nextProjects.filter((p) => p.published));
+      writeLocalCmsCache({ projects: nextProjects });
+
+      if (cmsToken) {
+        await cmsSaveProject(cmsToken, fullRecord, projectsList);
       }
 
-      setProjectForm({ ...EMPTY_PROJECT_FORM, displayOrder: projectsList.length + 2 });
+      if (isAdmin) {
+        await adminSaveProject({ ...payload, id: projectId }, actorEmail);
+        await refreshPublicData();
+      }
+
+      setBannerMessage({
+        type: 'success',
+        text: isAdmin
+          ? `"${payload.title}" saved to CMS and Cloud Firestore, and published live.`
+          : `"${payload.title}" saved and published to your live portfolio.`,
+      });
+
+      setProjectForm({ ...EMPTY_PROJECT_FORM, displayOrder: nextProjects.length + 1 });
       setToolsInput('React, TypeScript, Tailwind CSS');
       setScreenshotsInput('');
       setActiveTab('portfolio');
@@ -578,23 +667,19 @@ export const AdminDashboardPage: React.FC = () => {
 
   const handleToggleProjectPublish = async (proj: ProjectItem) => {
     const nextPublished = !proj.published;
+    const updated = { ...proj, published: nextPublished, updatedAt: new Date().toISOString() };
+    const nextProjects = projectsList.map((p) => (p.id === proj.id ? updated : p));
     try {
+      setProjectsList(nextProjects);
+      setPublicProjects(nextProjects.filter((p) => p.published));
+      writeLocalCmsCache({ projects: nextProjects });
+
+      if (cmsToken) {
+        await cmsSaveProject(cmsToken, updated, projectsList);
+      }
       if (isAdmin) {
-        await adminSaveProject({ ...proj, published: nextPublished }, actorEmail);
-        await Promise.all([loadAdminWorkspace(), refreshPublicData()]);
-      } else {
-        setProjectsList((prev) =>
-          prev.map((p) => (p.id === proj.id ? { ...p, published: nextPublished } : p))
-        );
-        setPublicProjects((prev) => {
-          if (nextPublished) {
-            const exists = prev.some((p) => p.id === proj.id);
-            return exists
-              ? prev.map((p) => (p.id === proj.id ? { ...p, published: true } : p))
-              : [{ ...proj, published: true }, ...prev];
-          }
-          return prev.filter((p) => p.id !== proj.id);
-        });
+        await adminSaveProject(updated, actorEmail);
+        await refreshPublicData();
       }
       setBannerMessage({
         type: 'success',
@@ -609,13 +694,18 @@ export const AdminDashboardPage: React.FC = () => {
   };
 
   const handleDeleteProject = async (proj: ProjectItem) => {
+    const nextProjects = projectsList.filter((p) => p.id !== proj.id);
     try {
+      setProjectsList(nextProjects);
+      setPublicProjects(nextProjects.filter((p) => p.published));
+      writeLocalCmsCache({ projects: nextProjects });
+
+      if (cmsToken) {
+        await cmsSyncProjects(cmsToken, nextProjects);
+      }
       if (isAdmin) {
         await adminDeleteProject(proj.id, proj.title, actorEmail);
-        await Promise.all([loadAdminWorkspace(), refreshPublicData()]);
-      } else {
-        setProjectsList((prev) => prev.filter((p) => p.id !== proj.id));
-        setPublicProjects((prev) => prev.filter((p) => p.id !== proj.id));
+        await refreshPublicData();
       }
       setBannerMessage({
         type: 'success',
@@ -637,21 +727,35 @@ export const AdminDashboardPage: React.FC = () => {
   };
 
   const handleSaveInquiryUpdate = async () => {
-    if (!selectedInquiry || !isAdmin) return;
+    if (!selectedInquiry || !cmsToken) return;
     setSavingInquiry(true);
     try {
-      await adminUpdateInquiry(
-        selectedInquiry.id,
-        { status: inquiryStatusDraft, notes: inquiryNotesDraft },
-        selectedInquiry.fullName,
-        actorEmail
-      );
-      await loadAdminWorkspace();
-      setSelectedInquiry({
-        ...selectedInquiry,
+      await cmsUpdateInquiry(cmsToken, selectedInquiry.id, {
         status: inquiryStatusDraft,
         notes: inquiryNotesDraft,
       });
+
+      if (isAdmin) {
+        try {
+          await adminUpdateInquiry(
+            selectedInquiry.id,
+            { status: inquiryStatusDraft, notes: inquiryNotesDraft },
+            selectedInquiry.fullName,
+            actorEmail
+          );
+        } catch (fsErr) {
+          console.warn('Firestore inquiry sync skipped for relay-only item:', fsErr);
+        }
+      }
+
+      const updated: ClientInquiry = {
+        ...selectedInquiry,
+        status: inquiryStatusDraft,
+        notes: inquiryNotesDraft,
+        updatedAt: new Date().toISOString(),
+      };
+      setInquiriesList((prev) => prev.map((i) => (i.id === updated.id ? updated : i)));
+      setSelectedInquiry(updated);
       setBannerMessage({
         type: 'success',
         text: `Updated inquiry for ${selectedInquiry.fullName}.`,
@@ -667,11 +771,18 @@ export const AdminDashboardPage: React.FC = () => {
   };
 
   const handleDeleteInquiry = async (inq: ClientInquiry) => {
-    if (!isAdmin) return;
+    if (!cmsToken) return;
     try {
-      await adminDeleteInquiry(inq.id, inq.fullName, actorEmail);
+      await cmsDeleteInquiry(cmsToken, inq.id);
+      if (isAdmin) {
+        try {
+          await adminDeleteInquiry(inq.id, inq.fullName, actorEmail);
+        } catch (fsErr) {
+          console.warn('Firestore inquiry delete skipped for relay-only item:', fsErr);
+        }
+      }
+      setInquiriesList((prev) => prev.filter((i) => i.id !== inq.id));
       if (selectedInquiry?.id === inq.id) setSelectedInquiry(null);
-      await loadAdminWorkspace();
       setBannerMessage({
         type: 'success',
         text: `Deleted inquiry from ${inq.fullName}.`,
@@ -689,15 +800,28 @@ export const AdminDashboardPage: React.FC = () => {
     const inputEl = e.target;
     const file = inputEl.files?.[0];
     inputEl.value = '';
-    if (!file) return;
+    if (!file || !cmsToken) return;
     setMediaUploading(true);
     setBannerMessage(null);
     try {
       const uploaded = await uploadPortfolioImage(file, isAdmin);
+      const assetTitle = mediaTitle.trim() || uploaded.filename;
+      const saved = await cmsCreateMedia(cmsToken, {
+        title: assetTitle,
+        category: mediaCategory,
+        url: uploaded.url,
+        mimeType: uploaded.mimeType,
+        sizeBytes: uploaded.sizeBytes,
+      });
+
+      const nextMedia = [saved.media, ...mediaList.filter((m) => m.id !== saved.media.id)];
+      setMediaList(nextMedia);
+      writeLocalCmsCache({ media: nextMedia });
+
       if (isAdmin) {
         await adminCreateMedia(
           {
-            title: mediaTitle.trim() || uploaded.filename,
+            title: assetTitle,
             category: mediaCategory,
             url: uploaded.url,
             mimeType: uploaded.mimeType,
@@ -705,27 +829,12 @@ export const AdminDashboardPage: React.FC = () => {
           },
           actorEmail
         );
-        await loadAdminWorkspace();
-      } else {
-        setMediaList((prev) => [
-          {
-            id: `local_media_${Date.now()}`,
-            title: mediaTitle.trim() || uploaded.filename,
-            category: mediaCategory,
-            url: uploaded.url,
-            mimeType: uploaded.mimeType,
-            sizeBytes: uploaded.sizeBytes,
-          },
-          ...prev,
-        ]);
       }
+
       setMediaTitle('');
       setBannerMessage({
         type: 'success',
-        text:
-          uploaded.storedInCloud === false
-            ? `Prepared "${uploaded.filename}" in preview. Connect Google Account above to save in Cloud Firestore.`
-            : `Uploaded "${uploaded.filename}" to Media Library.`,
+        text: `Uploaded "${uploaded.filename}" to Media Library.`,
       });
     } catch (err) {
       setBannerMessage({
@@ -738,12 +847,18 @@ export const AdminDashboardPage: React.FC = () => {
   };
 
   const handleDeleteMedia = async (item: MediaItem) => {
+    if (!cmsToken) return;
     try {
+      const nextMedia = mediaList.filter((m) => m.id !== item.id);
+      setMediaList(nextMedia);
+      writeLocalCmsCache({ media: nextMedia });
+      await cmsDeleteMedia(cmsToken, item.id);
       if (isAdmin) {
-        await adminDeleteMedia(item.id, item.title, actorEmail);
-        await loadAdminWorkspace();
-      } else {
-        setMediaList((prev) => prev.filter((m) => m.id !== item.id));
+        try {
+          await adminDeleteMedia(item.id, item.title, actorEmail);
+        } catch (fsErr) {
+          console.warn('Firestore media delete skipped:', fsErr);
+        }
       }
       setBannerMessage({ type: 'success', text: `Removed "${item.title}".` });
     } catch (err) {
@@ -756,23 +871,31 @@ export const AdminDashboardPage: React.FC = () => {
 
   // Website Content Handlers
   const handleSaveSiteSettings = async () => {
+    if (!cmsToken) return;
     setSavingSettings(true);
     setBannerMessage(null);
     try {
+      const savedRes = await cmsSaveSiteSettings(cmsToken, settingsDraft);
+      const nextSettings: WebsiteSettings = {
+        ...DEFAULT_SITE_SETTINGS,
+        ...settingsDraft,
+        ...savedRes.siteSettings,
+      };
+      setSiteSettings(nextSettings);
+      setSettingsDraft(nextSettings);
+      writeLocalCmsCache({ siteSettings: nextSettings });
+
       if (isAdmin) {
-        await adminSaveSiteSettings(settingsDraft, actorEmail);
-        await Promise.all([loadAdminWorkspace(), refreshPublicData()]);
-        setBannerMessage({
-          type: 'success',
-          text: 'Website content & settings saved permanently in Cloud Firestore.',
-        });
-      } else {
-        setSiteSettings(settingsDraft);
-        setBannerMessage({
-          type: 'success',
-          text: 'Website settings updated in live preview. Connect Google Account above to persist permanently in Cloud Firestore.',
-        });
+        await adminSaveSiteSettings(nextSettings, actorEmail);
+        await refreshPublicData();
       }
+
+      setBannerMessage({
+        type: 'success',
+        text: isAdmin
+          ? 'Website content & settings saved to CMS and Cloud Firestore.'
+          : 'Website content & settings saved and published live.',
+      });
     } catch (err) {
       setBannerMessage({
         type: 'error',
@@ -785,7 +908,7 @@ export const AdminDashboardPage: React.FC = () => {
 
   const handleSaveTestimonial = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingTestimonial) return;
+    if (!editingTestimonial || !cmsToken) return;
     if (
       editingTestimonial.clientName.trim().length < 2 ||
       editingTestimonial.role.trim().length < 2 ||
@@ -799,32 +922,35 @@ export const AdminDashboardPage: React.FC = () => {
       return;
     }
     try {
+      const targetId = (editingTestimonial.id || `test_${Date.now()}`).replace(
+        /[^a-zA-Z0-9_-]/g,
+        '_'
+      );
+      const record: TestimonialItem = {
+        ...editingTestimonial,
+        id: targetId,
+      };
+
+      const savedRes = await cmsSaveTestimonial(cmsToken, record, testimonialsList);
+      const nextTestimonials = testimonialsList.some((t) => t.id === savedRes.testimonial.id)
+        ? testimonialsList.map((t) =>
+            t.id === savedRes.testimonial.id ? savedRes.testimonial : t
+          )
+        : [...testimonialsList, savedRes.testimonial];
+
+      setTestimonialsList(nextTestimonials);
+      setPublicTestimonials(nextTestimonials.filter((t) => t.published));
+      writeLocalCmsCache({ testimonials: nextTestimonials });
+
       if (isAdmin) {
-        await adminSaveTestimonial(editingTestimonial, actorEmail);
-        await Promise.all([loadAdminWorkspace(), refreshPublicData()]);
-      } else {
-        const localItem: TestimonialItem = {
-          ...editingTestimonial,
-          id: editingTestimonial.id || `local_test_${Date.now()}`,
-        };
-        setTestimonialsList((prev) => {
-          const exists = prev.some((t) => t.id === localItem.id);
-          return exists
-            ? prev.map((t) => (t.id === localItem.id ? localItem : t))
-            : [...prev, localItem];
-        });
-        setPublicTestimonials((prev) => {
-          const exists = prev.some((t) => t.id === localItem.id);
-          const next = exists
-            ? prev.map((t) => (t.id === localItem.id ? localItem : t))
-            : [...prev, localItem];
-          return next.filter((t) => t.published);
-        });
+        await adminSaveTestimonial(record, actorEmail);
+        await refreshPublicData();
       }
+
       setEditingTestimonial(null);
       setBannerMessage({
         type: 'success',
-        text: 'Testimonial updated.',
+        text: 'Testimonial saved and published.',
       });
     } catch (err) {
       setBannerMessage({
@@ -835,19 +961,85 @@ export const AdminDashboardPage: React.FC = () => {
   };
 
   const handleDeleteTestimonial = async (item: TestimonialItem) => {
+    if (!cmsToken) return;
     try {
+      const nextTestimonials = testimonialsList.filter((t) => t.id !== item.id);
+      setTestimonialsList(nextTestimonials);
+      setPublicTestimonials(nextTestimonials.filter((t) => t.published));
+      writeLocalCmsCache({ testimonials: nextTestimonials });
+
+      await cmsDeleteTestimonial(cmsToken, item.id);
       if (isAdmin) {
-        await adminDeleteTestimonial(item.id, item.clientName, actorEmail);
-        await Promise.all([loadAdminWorkspace(), refreshPublicData()]);
-      } else {
-        setTestimonialsList((prev) => prev.filter((t) => t.id !== item.id));
-        setPublicTestimonials((prev) => prev.filter((t) => t.id !== item.id));
+        try {
+          await adminDeleteTestimonial(item.id, item.clientName, actorEmail);
+          await refreshPublicData();
+        } catch (fsErr) {
+          console.warn('Firestore testimonial delete skipped:', fsErr);
+        }
       }
       setBannerMessage({ type: 'success', text: 'Testimonial removed.' });
     } catch (err) {
       setBannerMessage({
         type: 'error',
         text: extractReadableError(err, 'Failed to delete testimonial.'),
+      });
+    }
+  };
+
+  const handleExportPortfolioBackup = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      projects: projectsList,
+      siteSettings: settingsDraft,
+      testimonials: testimonialsList,
+      media: mediaList,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `solmonix-portfolio-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportPortfolioBackup = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
+    inputEl.value = '';
+    if (!file || !cmsToken) return;
+    try {
+      const parsed = JSON.parse(await file.text()) as {
+        projects?: ProjectItem[];
+        siteSettings?: WebsiteSettings;
+        testimonials?: TestimonialItem[];
+        media?: MediaItem[];
+      };
+      if (Array.isArray(parsed.projects)) {
+        await cmsSyncProjects(cmsToken, parsed.projects);
+        setProjectsList(parsed.projects);
+        setPublicProjects(parsed.projects.filter((p) => p.published));
+        writeLocalCmsCache({ projects: parsed.projects });
+      }
+      if (parsed.siteSettings && parsed.siteSettings.heroHeadline) {
+        const res = await cmsSaveSiteSettings(cmsToken, parsed.siteSettings);
+        const merged = { ...DEFAULT_SITE_SETTINGS, ...res.siteSettings };
+        setSettingsDraft(merged);
+        setSiteSettings(merged);
+        writeLocalCmsCache({ siteSettings: merged });
+      }
+      setBannerMessage({
+        type: 'success',
+        text: 'Portfolio backup restored and published live.',
+      });
+    } catch (err) {
+      setBannerMessage({
+        type: 'error',
+        text: extractReadableError(err, 'Invalid portfolio backup file.'),
       });
     }
   };
@@ -934,8 +1126,9 @@ export const AdminDashboardPage: React.FC = () => {
 
           <form onSubmit={handleUnlockCms} className="p-7 space-y-5">
             <p className="text-sm text-[#111827]/75 leading-relaxed">
-              Enter your CMS password to manage portfolio projects, upload work,
-              review client inquiries, and connect your studio email inside.
+              Enter your CMS password to manage portfolio projects, upload
+              websites &amp; screenshots, review client inquiries, and update
+              site content.
             </p>
 
             {loginError && (
@@ -1115,99 +1308,100 @@ export const AdminDashboardPage: React.FC = () => {
             })}
           </nav>
 
-          {/* Persistent Cloud Firestore Connection Banner (Matching Screenshot Workflow) */}
-          <div
-            className={`px-6 py-3.5 border-b border-[#E8EDF4] flex flex-wrap items-center justify-between gap-4 ${
-              isAdmin
-                ? 'bg-[#DCEEFF]/45 text-[#071B3B]'
-                : 'bg-[#DCEEFF]/30 text-[#071B3B]'
-            }`}
-          >
+          {/* Self-Sufficient Password Workspace Bar + Optional Cloud Sync */}
+          <div className="px-6 py-3.5 border-b border-[#E8EDF4] flex flex-wrap items-center justify-between gap-4 bg-[#DCEEFF]/35 text-[#071B3B]">
             <div className="flex items-start sm:items-center gap-2.5 text-xs sm:text-sm min-w-0">
-              <Cloud className="w-4 h-4 text-[#168BFF] shrink-0 mt-0.5 sm:mt-0" />
+              <ShieldCheck className="w-4 h-4 text-[#168BFF] shrink-0 mt-0.5 sm:mt-0" />
               {isAdmin ? (
                 <span>
-                  Connected as{' '}
-                  <strong className="font-mono">{authUser?.email}</strong> — all
-                  portfolio projects, images &amp; inquiries save permanently in
-                  Cloud Firestore.
-                </span>
-              ) : authUser ? (
-                <span>
-                  Signed in as{' '}
-                  <strong className="font-mono">{authUser.email}</strong>. Switch to{' '}
-                  <strong className="font-mono">solmonix.tech@gmail.com</strong> to
-                  save permanently in Cloud Firestore.
+                  CMS Unlocked &amp; Cloud Synced (
+                  <strong className="font-mono">{authUser?.email}</strong>) —
+                  all changes persist across server storage &amp; Cloud Firestore.
                 </span>
               ) : (
                 <span>
-                  Continue with{' '}
-                  <strong className="font-mono">solmonix.tech@gmail.com</strong> to
-                  save portfolio projects, images &amp; inquiries permanently in
-                  Cloud Firestore.
+                  CMS Unlocked — ready to add projects, upload work, manage
+                  client inquiries &amp; edit content.
+                  {!storagePersistent && (
+                    <span className="text-[#111827]/70">
+                      {' '}
+                      (Serverless host active — use Export Backup or optional
+                      Cloud Sync for permanent multi-device storage.)
+                    </span>
+                  )}
                 </span>
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleExportPortfolioBackup}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8EDF4] bg-white text-xs font-semibold text-[#071B3B] hover:border-[#168BFF] transition-colors whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Export Backup
+              </button>
+              <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8EDF4] bg-white text-xs font-semibold text-[#071B3B] hover:border-[#168BFF] transition-colors whitespace-nowrap cursor-pointer">
+                <Upload className="w-3.5 h-3.5" />
+                Restore Backup
+                <input
+                  type="file"
+                  accept="application/json,.json"
+                  className="sr-only"
+                  onChange={handleImportPortfolioBackup}
+                />
+              </label>
               {isAdmin ? (
                 <>
-                  {(!hasCloudProjects || projectsList.length === 0) && !loadingAdminData && (
-                    <button
-                      type="button"
-                      onClick={handleSeedDatabase}
-                      disabled={seeding}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#071B3B] text-white text-xs font-semibold hover:bg-[#168BFF] transition-colors whitespace-nowrap"
-                    >
-                      <Database className="w-3.5 h-3.5" />
-                      {seeding ? 'Syncing...' : 'Sync Default Data'}
-                    </button>
-                  )}
+                  {(!hasCloudProjects || projectsList.length === 0) &&
+                    !loadingAdminData && (
+                      <button
+                        type="button"
+                        onClick={handleSeedDatabase}
+                        disabled={seeding}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#071B3B] text-white text-xs font-semibold hover:bg-[#168BFF] transition-colors whitespace-nowrap"
+                      >
+                        <Database className="w-3.5 h-3.5" />
+                        {seeding ? 'Syncing...' : 'Sync Default Data'}
+                      </button>
+                    )}
                   <button
                     type="button"
                     onClick={handleDisconnectGoogle}
-                    className="px-3.5 py-2 rounded-xl border border-[#E8EDF4] bg-white text-xs font-semibold text-[#071B3B] hover:border-[#168BFF] transition-colors whitespace-nowrap"
+                    className="px-3 py-2 rounded-xl border border-[#E8EDF4] bg-white text-xs font-semibold text-[#071B3B] hover:border-[#168BFF] transition-colors whitespace-nowrap"
                   >
-                    Disconnect Google
+                    Disconnect Sync
                   </button>
                 </>
               ) : authUser ? (
                 <button
                   type="button"
                   onClick={handleSwitchGoogleAccount}
-                  className="px-4 py-2 rounded-xl bg-[#168BFF] text-white text-xs font-semibold hover:bg-[#071B3B] transition-colors whitespace-nowrap"
+                  className="px-3.5 py-2 rounded-xl border border-[#E8EDF4] bg-white text-xs font-semibold text-[#071B3B] hover:border-[#168BFF] transition-colors whitespace-nowrap"
                 >
-                  Switch to solmonix.tech@gmail.com
+                  Switch Cloud Sync Email
                 </button>
               ) : (
-                <>
-                  <button
-                    type="button"
-                    onClick={handleConnectGoogle}
-                    disabled={signingInGoogle}
-                    className="px-4 py-2 rounded-xl bg-[#168BFF] text-white text-xs font-semibold hover:bg-[#071B3B] disabled:opacity-60 transition-colors whitespace-nowrap"
-                  >
-                    {signingInGoogle ? 'Connecting...' : 'Continue with Email / Google'}
-                  </button>
-                  {isInIframe && (
-                    <a
-                      href="/#/admin"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-[#E8EDF4] bg-white text-xs font-semibold text-[#071B3B] hover:border-[#168BFF] whitespace-nowrap"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      New Tab
-                    </a>
-                  )}
-                </>
+                <button
+                  type="button"
+                  onClick={handleConnectGoogle}
+                  disabled={signingInGoogle}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#E8EDF4] bg-white text-xs font-semibold text-[#071B3B] hover:border-[#168BFF] disabled:opacity-60 transition-colors whitespace-nowrap"
+                >
+                  <Cloud className="w-3.5 h-3.5 text-[#168BFF]" />
+                  {signingInGoogle ? 'Connecting...' : 'Optional: Cloud Sync'}
+                </button>
               )}
             </div>
           </div>
 
           {authError && (
             <div className="mx-6 mt-5 rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-3">
-              <span className="flex-1 min-w-[220px]">{authError}</span>
+              <span className="flex-1 min-w-[220px]">
+                <strong>Optional Cloud Sync:</strong> {authError} Your Password
+                CMS tools remain active without Cloud Sync.
+              </span>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 {authError.includes('Authorized domains') &&
                   typeof window !== 'undefined' && (
@@ -1235,17 +1429,13 @@ export const AdminDashboardPage: React.FC = () => {
                       </a>
                     </>
                   )}
-                {isInIframe && (
-                  <a
-                    href="/#/admin"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 font-semibold text-[#168BFF] hover:underline"
-                  >
-                    Open CMS in New Tab
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                )}
+                <button
+                  type="button"
+                  onClick={() => setAuthError('')}
+                  className="font-semibold underline text-amber-900"
+                >
+                  Dismiss
+                </button>
               </div>
             </div>
           )}
@@ -1276,7 +1466,7 @@ export const AdminDashboardPage: React.FC = () => {
           {/* Main Tab Content Area */}
           <div className="p-6 sm:p-8">
             {/* ============================================================== */}
-            {/* TAB 1: CLIENT INQUIRIES (Matching Screenshot 2) */}
+            {/* TAB 1: CLIENT INQUIRIES */}
             {/* ============================================================== */}
             {activeTab === 'inquiries' && (
               <div className="space-y-6">
@@ -1286,14 +1476,15 @@ export const AdminDashboardPage: React.FC = () => {
                       Client Inquiries Log
                     </h2>
                     <p className="text-xs sm:text-sm text-[#111827]/65 mt-0.5">
-                      Every Contact form and Project Assistant submission appears here
-                      and syncs with Cloud Firestore.
+                      Every Contact form and Project Assistant submission appears
+                      here for review, status updates, and direct client
+                      follow-up.
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={loadAdminWorkspace}
-                    disabled={!isAdmin || loadingAdminData}
+                    disabled={loadingAdminData}
                     className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[#E8EDF4] bg-[#E8EDF4]/40 text-xs font-semibold text-[#071B3B] hover:border-[#168BFF] disabled:opacity-50 transition-colors"
                   >
                     <RefreshCw
@@ -1303,21 +1494,7 @@ export const AdminDashboardPage: React.FC = () => {
                   </button>
                 </div>
 
-                {!isAdmin ? (
-                  <div className="rounded-2xl border-2 border-dashed border-[#E8EDF4] p-12 text-center space-y-3">
-                    <Mail className="w-9 h-9 text-[#111827]/35 mx-auto" />
-                    <p className="text-sm font-bold text-[#071B3B]">
-                      Connect Google Email to Load Inquiries
-                    </p>
-                    <p className="text-xs text-[#111827]/65 max-w-md mx-auto">
-                      Client inquiries contain private contact details and are
-                      protected in Cloud Firestore. Click &ldquo;Continue with Email /
-                      Google&rdquo; above as{' '}
-                      <span className="font-mono">solmonix.tech@gmail.com</span> to
-                      view and manage submissions.
-                    </p>
-                  </div>
-                ) : inquiriesList.length === 0 ? (
+                {inquiriesList.length === 0 ? (
                   <div className="rounded-2xl border-2 border-dashed border-[#E8EDF4] p-12 text-center space-y-2.5">
                     <Mail className="w-9 h-9 text-[#111827]/35 mx-auto" />
                     <p className="text-sm font-bold text-[#071B3B]">
