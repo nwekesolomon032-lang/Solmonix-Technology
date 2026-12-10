@@ -27,8 +27,7 @@ export type PageRoute =
   | '/about'
   | '/services'
   | '/projects'
-  | '/contact'
-  | '/admin';
+  | '/contact';
 
 export interface ProjectItem {
   id: string;
@@ -134,12 +133,4 @@ export interface WebsiteSettings {
   altPhone: string;
   whatsappNumber: string;
   updatedAt?: string;
-}
-
-export interface AdminActivity {
-  id: string;
-  action: string;
-  target: string;
-  actorEmail: string;
-  createdAt?: string;
 }

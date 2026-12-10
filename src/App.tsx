@@ -11,14 +11,9 @@ import { AboutPage } from './pages/AboutPage';
 import { ServicesPage } from './pages/ServicesPage';
 import { ProjectsPage } from './pages/ProjectsPage';
 import { ContactPage } from './pages/ContactPage';
-import { AdminDashboardPage } from './pages/AdminDashboardPage';
 
 const AppShell: React.FC = () => {
   const { currentPath, activeCaseStudy, closeCaseStudy } = useApp();
-
-  if (currentPath === '/admin') {
-    return <AdminDashboardPage />;
-  }
 
   return (
     <div className="min-h-screen flex flex-col bg-white text-[#111827]">

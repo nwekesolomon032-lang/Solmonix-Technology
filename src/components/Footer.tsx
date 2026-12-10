@@ -1,5 +1,5 @@
 import React from 'react';
-import { Mail, Phone, MessageSquare, ArrowUpRight, Lock } from 'lucide-react';
+import { Mail, Phone, MessageSquare, ArrowUpRight } from 'lucide-react';
 import { OFFICIAL_LOGO_URL } from '../data/defaults';
 import { useApp } from '../context/AppContext';
 import { PageRoute } from '../types/solmonix';
@@ -123,15 +123,6 @@ export const Footer: React.FC = () => {
           </p>
           <div className="flex flex-wrap items-center gap-5">
             <span>Website Design · Development · Branding · AI Automation · Data · Video</span>
-            <button
-              type="button"
-              onClick={() => navigate('/admin')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/20 bg-white/5 text-[#DCEEFF] hover:bg-[#168BFF] hover:text-white hover:border-[#168BFF] transition-colors font-medium"
-              title="Open Private Admin Control Dashboard"
-            >
-              <Lock className="w-3.5 h-3.5" />
-              <span>Admin Control Dashboard</span>
-            </button>
           </div>
         </div>
       </div>

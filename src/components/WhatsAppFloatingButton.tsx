@@ -3,9 +3,7 @@ import { MessageCircle } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 
 export const WhatsAppFloatingButton: React.FC = () => {
-  const { siteSettings, currentPath } = useApp();
-
-  if (currentPath === '/admin') return null;
+  const { siteSettings } = useApp();
 
   const digits = siteSettings.whatsappNumber.replace(/\D/g, '');
   const href = `https://wa.me/${digits}?text=${encodeURIComponent(
