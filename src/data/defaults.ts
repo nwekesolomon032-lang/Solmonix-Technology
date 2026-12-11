@@ -17,6 +17,7 @@ export const BRAND_VIDEOS = {
 export const GENERATED_ASSETS = {
   heroComposition: '/src/assets/images/hero_digital_composition_1796646122696.jpg',
   founderPortrait: USER_PORTRAIT_URL,
+  estatelyHero: '/assets/aistudio/estately_hero.png',
   fintechWeb: '/src/assets/images/project_fintech_web_1796646123277.jpg',
   brandIdentity: '/src/assets/images/project_brand_identity_1796646123982.jpg',
   aiAutomation: '/src/assets/images/project_ai_automation_1796646124790.jpg',
@@ -334,6 +335,58 @@ export const DEFAULT_SITE_SETTINGS: WebsiteSettings = {
 
 export const DEFAULT_PROJECTS: ProjectItem[] = [
   {
+    id: 'estately-vacation-design',
+    title: 'ESTATELY — Real Estate & Property Management Platform',
+    slug: 'estately-vacation-real-estate',
+    category: 'Website Development',
+    shortDescription:
+      'An intelligent real estate and property management platform engineered to organize luxury residential developments, tenants, rental operations, and portfolio performance.',
+    thumbnailUrl: GENERATED_ASSETS.estatelyHero,
+    screenshots: [GENERATED_ASSETS.estatelyHero],
+    videoUrl: '',
+    liveUrl: 'https://vacationdesign.vercel.app',
+    clientIndustry: 'Luxury Real Estate & Vacation Properties',
+    isDemo: false,
+    featured: true,
+    published: true,
+    overview:
+      'ESTATELY is a full-featured real estate and property management web platform designed and built to present luxury residential developments while uniting tenant workflows, rental operations, and portfolio analytics in one seamless experience.',
+    challenge:
+      'Real estate and vacation property operators needed a flagship digital presence that pairs luxury architectural presentation with structured multi-section workflows across properties, solutions, pricing, and workspace management.',
+    solution:
+      'Designed and built a high-contrast architectural hero experience alongside dedicated Overview, Properties, Solutions, Features, Pricing, Contact, and Workspace views deployed cleanly on Vercel.',
+    outcome:
+      'Launched a fast, responsive property management platform showcasing residential developments with clear navigation and immediate conversion paths.',
+    tools: ['React', 'TypeScript', 'Tailwind CSS', 'UI/UX Design', 'Vercel'],
+    displayOrder: 1,
+  },
+  {
+    id: 'veyora-profesional-design',
+    title: 'VEYORA — Architectural Objects, Lighting, Leather & Ceramics',
+    slug: 'veyora-architectural-objects-ecommerce',
+    category: 'Website Design',
+    shortDescription:
+      'Editorial architectural commerce platform designed and curated for small-batch acoustic hardware, solid alabaster lighting, hand-thrown stoneware, and vegetable-tanned carry goods.',
+    thumbnailUrl: '',
+    screenshots: [],
+    videoUrl: '',
+    liveUrl: 'https://profesionaldesign.vercel.app',
+    clientIndustry: 'Architectural Objects & Luxury E-Commerce',
+    isDemo: false,
+    featured: true,
+    published: true,
+    overview:
+      'VEYORA is a bespoke architectural objects and design e-commerce experience built around EDITION 04 — presenting small-batch acoustic hardware, solid alabaster lighting, brushed bronze fixtures, hand-thrown stoneware, and full-grain vegetable-tanned carry goods with restrained editorial precision.',
+    challenge:
+      'Design-led home and object brands need an elevated digital storefront that conveys material craft, tactile warmth, and architectural calm without noisy promotional clutter.',
+    solution:
+      'Designed and built an editorial split-hero commerce experience pairing refined serif typography with clean collection browsing, curated Shop and New Arrivals pathways, and fast Vercel deployment.',
+    outcome:
+      'Delivered a cohesive luxury object storefront with immediate hero storytelling and clear navigation into full collections and product exploration.',
+    tools: ['React', 'TypeScript', 'Tailwind CSS', 'E-Commerce UI/UX', 'Vercel'],
+    displayOrder: 2,
+  },
+  {
     id: 'demo-fintech-platform',
     title: 'Meridian Treasury — B2B Financial Platform',
     slug: 'meridian-treasury-platform',
@@ -357,7 +410,7 @@ export const DEFAULT_PROJECTS: ProjectItem[] = [
     outcome:
       'Demonstrates a cohesive end-to-end financial UI system ready for production API integration, strict access controls, and fast executive reporting.',
     tools: ['React', 'TypeScript', 'Tailwind CSS', 'PostgreSQL', 'Chart Architecture'],
-    displayOrder: 1,
+    displayOrder: 3,
   },
   {
     id: 'demo-nova-brand-identity',
@@ -383,7 +436,7 @@ export const DEFAULT_PROJECTS: ProjectItem[] = [
     outcome:
       'Showcases complete visual consistency across print and digital surfaces backed by a clear, actionable brand guidelines specification.',
     tools: ['Adobe Illustrator', 'InDesign', 'Typography Systems', 'Print Production'],
-    displayOrder: 2,
+    displayOrder: 4,
   },
   {
     id: 'demo-ai-workflow-engine',
@@ -409,7 +462,7 @@ export const DEFAULT_PROJECTS: ProjectItem[] = [
     outcome:
       'Demonstrates how bespoke AI orchestration turns unstructured inquiry messages into structured, actionable project records in seconds.',
     tools: ['Gemini API', 'Node.js', 'Webhook Pipelines', 'TypeScript', 'Firestore'],
-    displayOrder: 3,
+    displayOrder: 5,
   },
   {
     id: 'demo-commercial-showreel',
@@ -435,7 +488,7 @@ export const DEFAULT_PROJECTS: ProjectItem[] = [
     outcome:
       'Delivers a polished, broadcast-ready commercial showcase engineered to hold viewer attention on flagship product pages.',
     tools: ['DaVinci Resolve', 'Adobe Premiere Pro', 'After Effects', 'Audio Mastering'],
-    displayOrder: 4,
+    displayOrder: 6,
   },
   {
     id: 'demo-editorial-web-design',
@@ -461,7 +514,7 @@ export const DEFAULT_PROJECTS: ProjectItem[] = [
     outcome:
       'Establishes a sharp, authoritative visual presence tailored to convert technical buyers and executive stakeholders.',
     tools: ['Figma', 'Design Tokens', 'Responsive Grid Systems', 'UX Copywriting'],
-    displayOrder: 5,
+    displayOrder: 7,
   },
   {
     id: 'demo-analytics-intelligence',
@@ -487,7 +540,7 @@ export const DEFAULT_PROJECTS: ProjectItem[] = [
     outcome:
       'Transforms raw multi-sheet exports into a single source of analytical truth for inventory and marketing allocation.',
     tools: ['Python', 'SQL', 'Power BI', 'Excel / Data Modeling'],
-    displayOrder: 6,
+    displayOrder: 8,
   },
   {
     id: 'demo-campaign-graphic-kit',
@@ -513,7 +566,7 @@ export const DEFAULT_PROJECTS: ProjectItem[] = [
     outcome:
       'Enables rapid rollout of unified campaign creatives across every marketing channel.',
     tools: ['Adobe Photoshop', 'Illustrator', 'Figma', 'Layout Grids'],
-    displayOrder: 7,
+    displayOrder: 9,
   },
 ];
 

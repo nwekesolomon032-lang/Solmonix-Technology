@@ -4,6 +4,7 @@ import { SERVICE_CATEGORIES } from '../data/defaults';
 import { useApp } from '../context/AppContext';
 import { ServiceCategory } from '../types/solmonix';
 import { SafeImage } from '../components/SafeImage';
+import { LiveWebsiteHeroFrame } from '../components/LiveWebsiteHeroFrame';
 
 type FilterOption = 'All Projects' | ServiceCategory;
 
@@ -112,14 +113,23 @@ export const ProjectsPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => openCaseStudy(project)}
-                        className="block w-full aspect-[4/3] bg-[#071B3B] overflow-hidden text-left"
+                        className="block w-full aspect-[16/9.5] bg-[#071B3B] overflow-hidden text-left"
                       >
-                        <SafeImage
-                          src={project.thumbnailUrl}
-                          alt={project.title}
-                          className="w-full h-full object-cover object-top group-hover:scale-[1.03] transition-transform duration-300"
-                          fallbackTitle={project.title}
-                        />
+                        {hasValidLiveUrl ? (
+                          <LiveWebsiteHeroFrame
+                            liveUrl={project.liveUrl}
+                            fallbackImageUrl={project.thumbnailUrl}
+                            title={project.title}
+                            className="group-hover:scale-[1.01] transition-transform duration-300"
+                          />
+                        ) : (
+                          <SafeImage
+                            src={project.thumbnailUrl}
+                            alt={project.title}
+                            className="w-full h-full object-cover object-top group-hover:scale-[1.03] transition-transform duration-300"
+                            fallbackTitle={project.title}
+                          />
+                        )}
                       </button>
 
                       <div className="p-6">
@@ -154,7 +164,7 @@ export const ProjectsPage: React.FC = () => {
                             rel="noopener noreferrer"
                             className="inline-flex items-center gap-1 text-xs font-semibold text-[#168BFF] hover:text-[#071B3B] transition-colors whitespace-nowrap"
                           >
-                            Live Site
+                            View Full Website
                             <ExternalLink className="w-3.5 h-3.5" />
                           </a>
                         )}

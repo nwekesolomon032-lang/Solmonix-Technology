@@ -92,6 +92,23 @@ export async function fetchPublishedProjects(): Promise<ProjectItem[]> {
         updatedAt: toIsoString(data.updatedAt),
       } as ProjectItem;
     });
+    const guaranteedSites: Array<{ id: string; host: string }> = [
+      { id: 'estately-vacation-design', host: 'vacationdesign.vercel.app' },
+      { id: 'veyora-profesional-design', host: 'profesionaldesign.vercel.app' },
+    ];
+    for (const site of guaranteedSites) {
+      const fallbackItem = DEFAULT_PROJECTS.find((p) => p.id === site.id);
+      if (
+        fallbackItem &&
+        !items.some(
+          (p) =>
+            p.id === fallbackItem.id ||
+            p.liveUrl?.toLowerCase().includes(site.host)
+        )
+      ) {
+        items.unshift(fallbackItem);
+      }
+    }
     return items.sort((a, b) => (a.displayOrder ?? 99) - (b.displayOrder ?? 99));
   } catch (error) {
     console.warn('Using default projects fallback:', error);

@@ -22,6 +22,7 @@ import { useApp } from '../context/AppContext';
 import { ServiceCategory } from '../types/solmonix';
 import { HeroVisualComposition } from '../components/HeroVisualComposition';
 import { SafeImage } from '../components/SafeImage';
+import { LiveWebsiteHeroFrame } from '../components/LiveWebsiteHeroFrame';
 
 function getServiceIcon(category: ServiceCategory) {
   switch (category) {
@@ -324,15 +325,24 @@ export const HomePage: React.FC = () => {
                       type="button"
                       onClick={() => openCaseStudy(project)}
                       className={`block w-full bg-[#071B3B] overflow-hidden text-left ${
-                        isFlagshipSpan ? 'aspect-[16/8.5]' : 'aspect-[16/10]'
+                        isFlagshipSpan ? 'aspect-[16/9.5]' : 'aspect-[16/9.5]'
                       }`}
                     >
-                      <SafeImage
-                        src={project.thumbnailUrl}
-                        alt={project.title}
-                        className="w-full h-full object-cover object-top group-hover:scale-[1.02] transition-transform duration-300"
-                        fallbackTitle={project.title}
-                      />
+                      {hasValidLiveUrl ? (
+                        <LiveWebsiteHeroFrame
+                          liveUrl={project.liveUrl}
+                          fallbackImageUrl={project.thumbnailUrl}
+                          title={project.title}
+                          className="group-hover:scale-[1.01] transition-transform duration-300"
+                        />
+                      ) : (
+                        <SafeImage
+                          src={project.thumbnailUrl}
+                          alt={project.title}
+                          className="w-full h-full object-cover object-top group-hover:scale-[1.02] transition-transform duration-300"
+                          fallbackTitle={project.title}
+                        />
+                      )}
                     </button>
                     <div className="p-7">
                       <div className="flex flex-wrap items-center gap-2 text-xs text-[#111827]/60 mb-2">
@@ -365,7 +375,7 @@ export const HomePage: React.FC = () => {
                           rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 text-xs font-semibold text-[#168BFF] hover:text-[#071B3B] transition-colors whitespace-nowrap"
                         >
-                          Live Site
+                          View Full Website
                           <ExternalLink className="w-3.5 h-3.5" />
                         </a>
                       )}

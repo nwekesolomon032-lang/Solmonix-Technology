@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { X, ExternalLink, ArrowUpRight, Play } from 'lucide-react';
 import { ProjectItem } from '../types/solmonix';
 import { SafeImage } from './SafeImage';
+import { LiveWebsiteHeroFrame } from './LiveWebsiteHeroFrame';
 import { useApp } from '../context/AppContext';
 
 interface ProjectCaseStudyModalProps {
@@ -117,14 +118,39 @@ export const ProjectCaseStudyModal: React.FC<ProjectCaseStudyModalProps> = ({
         <div className="overflow-y-auto p-6 sm:p-8 space-y-8">
           {/* Primary Media Viewer */}
           <div className="space-y-3">
-            <div className="aspect-[16/9] w-full rounded-xl overflow-hidden bg-[#071B3B] border border-[#E8EDF4]">
-              <SafeImage
-                src={activeImage || project.thumbnailUrl}
-                alt={project.title}
-                className="w-full h-full object-cover object-top"
-                fallbackTitle={project.title}
-              />
+            <div className="aspect-[16/9.5] w-full rounded-xl overflow-hidden bg-[#071B3B] border border-[#E8EDF4]">
+              {hasValidLiveUrl ? (
+                <LiveWebsiteHeroFrame
+                  liveUrl={project.liveUrl}
+                  fallbackImageUrl={activeImage || project.thumbnailUrl}
+                  title={project.title}
+                />
+              ) : (
+                <SafeImage
+                  src={activeImage || project.thumbnailUrl}
+                  alt={project.title}
+                  className="w-full h-full object-cover object-top"
+                  fallbackTitle={project.title}
+                />
+              )}
             </div>
+
+            {hasValidLiveUrl && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#E8EDF4]/45 border border-[#E8EDF4] px-4 py-3 text-xs">
+                <span className="text-[#111827]/75">
+                  Showing hero section preview of the uploaded website.
+                </span>
+                <a
+                  href={project.liveUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 font-semibold text-[#168BFF] hover:text-[#071B3B] transition-colors shrink-0"
+                >
+                  View Full Website
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
+            )}
 
             {gallery.length > 1 && (
               <div className="flex items-center gap-3 overflow-x-auto pb-1">
@@ -265,7 +291,7 @@ export const ProjectCaseStudyModal: React.FC<ProjectCaseStudyModalProps> = ({
               rel="noopener noreferrer"
               className="inline-flex items-center gap-2 text-sm font-semibold text-[#071B3B] hover:text-[#168BFF] transition-colors"
             >
-              View Live Project
+              View Full Website
               <ExternalLink className="w-4 h-4" />
             </a>
           ) : (
